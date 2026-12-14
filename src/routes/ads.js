@@ -100,7 +100,7 @@ async function adsBoard(codes) {
             image_url, image_width, image_height, target_url, cta_label
      FROM ranked
     WHERE rn <= max_items
-    ORDER BY placement_code, priority DESC, weight DESC, rn`,
+    ORDER BY placement_code, rn`,
     [codes],
   )
 

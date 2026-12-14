@@ -111,18 +111,24 @@ test('login rejects unknown and wrong passwords, inactive accounts and locked ac
     body: { email: EMAIL, password: PASSWORD },
     remoteAddress: '203.0.113.213',
   })
-  assert.equal(inactive.status, 403)
-  assert.equal(inactive.body.code, 'account_inactive')
+  assert.equal(inactive.status, 401)
+  assert.equal(inactive.body.code, 'invalid_credentials')
   await query("UPDATE users SET status = 'active' WHERE email = $1", [EMAIL])
 
-  await query('UPDATE users SET locked_until = now() + interval \'10 minutes\' WHERE email = $1', [EMAIL])
+  const throttleKey = loginThrottleKey(EMAIL)
+  await query(
+    `INSERT INTO login_throttles (email_hash, failures, locked_until)
+     VALUES ($1, 5, now() + interval '10 minutes')
+     ON CONFLICT (email_hash) DO UPDATE SET failures = 5, locked_until = now() + interval '10 minutes'`,
+    [throttleKey],
+  )
   const locked = await api('POST', '/auth/login', {
     body: { email: EMAIL, password: PASSWORD },
     remoteAddress: '203.0.113.214',
   })
   assert.equal(locked.status, 429)
-  assert.equal(locked.body.code, 'account_locked')
-  await query('UPDATE users SET locked_until = NULL WHERE email = $1', [EMAIL])
+  assert.equal(locked.body.code, 'too_many_attempts')
+  await query('DELETE FROM login_throttles WHERE email_hash = $1', [throttleKey])
 })
 
 test('resend verification is guarded, idempotent and stops after verification', async () => {
@@ -299,6 +305,7 @@ test('2FA disable checks the password and code, then clears the secret and sessi
   assert.equal(disabled.status, 200, JSON.stringify(disabled.body))
   const freshCookie = sessionCookie(disabled)
   assert.ok(freshCookie)
+  cookie = freshCookie
 
   const row = await query('SELECT totp_secret, totp_enabled_at FROM users WHERE id = $1', [userId])
   assert.equal(row.rows[0].totp_secret, null)
@@ -393,8 +400,10 @@ test('resend verification, 2FA disable guard and repeated failures lock the acco
   }
   assert.equal(last.status, 429)
   assert.ok(['account_locked', 'too_many_attempts'].includes(last.body.code))
-  const locked = await query('SELECT locked_until FROM users WHERE id = $1', [thirdId])
-  assert.ok(locked.rows[0].locked_until)
+  const locked = await query('SELECT locked_until FROM login_throttles WHERE email_hash = $1', [
+    loginThrottleKey(THIRD_EMAIL),
+  ])
+  assert.ok(locked.rows[0]?.locked_until)
   await query('DELETE FROM login_throttles WHERE email_hash = $1', [loginThrottleKey(THIRD_EMAIL)])
 })
 

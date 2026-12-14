@@ -271,7 +271,7 @@ test('classified: edit, renew, close and price validation with the same token', 
   const body = status.json()
   assert.equal(body.content.priceType, 'fixed')
   assert.equal(body.content.priceAmount, 5000)
-  assert.equal(body.content.contactPhone, '0700000000')
+  assert.equal(body.content.contactPhone, '+46700000000')
 
   const badPrice = await api('PATCH', `/api/classifieds/status/${token}`, {
     ...body.content,

@@ -51,7 +51,7 @@ const COLUMNS = (description) => `
   a.published_at, a.category_slug, l.slug AS city_slug,
   a.contact_name, a.contact_email, a.contact_phone,
   (
-    SELECT cai.url, cai.width, cai.height
+    SELECT json_build_object('url', cai.url, 'width', cai.width, 'height', cai.height)
     FROM classified_ad_images cai
     WHERE cai.ad_id = a.id
     ORDER BY cai.sort_order, cai.id
@@ -396,11 +396,12 @@ export async function classifiedsRoutes(app) {
   // نشان دهد؛ آگهی paused/rejected/pending همچنان ۴۰۴ است.
   app.get('/:slug/similar', async (request) => {
     const value = String(request.params.slug)
+    const lookupCol = isNumericId(value) ? 'a.id' : 'a.slug'
 
     const { rows: base } = await query(
       `SELECT a.id, a.category_id
          FROM classified_ads a
-        WHERE a.slug = $1
+        WHERE ${lookupCol} = $1
           AND (
             (a.status = 'active' AND a.published_at <= now())
             OR a.status = 'expired'
@@ -426,12 +427,13 @@ export async function classifiedsRoutes(app) {
   // شناسه در URL فقط slug است؛ شناسه عددی برای پنل/ادمین است.
   app.get('/:slug', async (request) => {
     const value = String(request.params.slug)
+    const lookupCol = isNumericId(value) ? 'a.id' : 'a.slug'
 
     const { rows } = await query(
       `SELECT ${DETAIL_COLUMNS}
          FROM active_classified_ads a
          LEFT JOIN locations l ON l.id = a.location_id
-        WHERE a.slug = $1`,
+        WHERE ${lookupCol} = $1`,
       [value],
     )
 
@@ -443,7 +445,7 @@ export async function classifiedsRoutes(app) {
         `SELECT a.id, a.title, a.expires_at, c.slug AS category_slug
            FROM classified_ads a
            JOIN classified_categories c ON c.id = a.category_id
-          WHERE a.slug = $1
+          WHERE ${lookupCol} = $1
             AND (
               a.status = 'expired'
               OR (a.status = 'active' AND a.published_at <= now()

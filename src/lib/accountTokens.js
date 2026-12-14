@@ -12,7 +12,7 @@ export function createAccountTokenValue() {
 }
 
 export function hashAccountToken(token) {
-  return `v1$${createHash('sha256').update(String(token)).digest('hex')}`
+  return createHash('sha256').update(String(token)).digest('hex')
 }
 
 function assertPurpose(purpose) {
@@ -69,7 +69,7 @@ export async function issueAccountToken({
  * توکن را مصرف می‌کند و شناسه کاربر را برمی‌گرداند؛ null یعنی نامعتبر/منقضی/مصرف‌شده.
  * UPDATE اتمیک است، پس هیچ‌گاه دو مصرف موفق از یک توکن ممکن نیست.
  */
-export async function consumeAccountToken({ token, purpose, ip, runQuery = dbQuery }) {
+export async function consumeAccountToken({ token, purpose, runQuery = dbQuery }) {
   assertPurpose(purpose)
 
   const value = String(token ?? '').trim()
@@ -84,9 +84,8 @@ export async function consumeAccountToken({ token, purpose, ip, runQuery = dbQue
         AND purpose = $2
         AND consumed_at IS NULL
         AND expires_at > now()
-        AND ip_address = $3
       RETURNING user_id`,
-    [[hashValue, hashAccountToken(value.replace('v1$', ''))], purpose, ip ?? null],
+    [[hashValue, hashAccountToken(value.replace('v1$', ''))], purpose],
   )
 
   return rows[0] ? String(rows[0].user_id) : null

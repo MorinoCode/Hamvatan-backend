@@ -68,14 +68,20 @@ export async function businessesRoutes(app) {
     if (search) {
       params.push(search.tsquery)
       tsIndex = params.length
-      params.push(q)
-      rawIndex = params.length
       params.push(search.like)
       likeIndex = params.length
       conditions.push(
         `(${searchable} ILIKE $${likeIndex}
           OR b.search_vector @@ to_tsquery('simple', $${tsIndex}))`,
       )
+    }
+    // شمارش اختیاری برای صفحه‌های دسته×شهر. فهرست عادی total نمی‌فرستد؛
+    // شمارش فقط با `includeTotal=1` و پیش از پارامتر خام scoreSql و cursor اجرا می‌شود.
+    const filterConditions = [...conditions]
+    const filterParams = [...params]
+    if (search) {
+      params.push(q)
+      rawIndex = params.length
       // نام وزن اصلی را دارد؛ تگ‌لاین پاداش کوچک می‌گیرد تا «خدمات» در تگ‌لاین
       // بالاتر از تطبیق فقط-متن بیاید (همان ترتیبی که تست‌ها قفل کرده‌اند).
       scoreSql = relevanceScore({
@@ -87,10 +93,6 @@ export async function businessesRoutes(app) {
         bonus: `+ 0.4 * similarity(coalesce(b.tagline, ''), $${rawIndex})`,
       })
     }
-    // شمارش اختیاری برای صفحه‌های دسته×شهر. فهرست عادی total نمی‌فرستد؛
-    // شمارش فقط با `includeTotal=1` و پیش از شرط cursor اجرا می‌شود.
-    const filterConditions = [...conditions]
-    const filterParams = [...params]
     if (cursor) {
       if (search) {
         const { score, createdAt, id } = decodeScoredCursor(cursor)
@@ -143,20 +145,12 @@ export async function businessesRoutes(app) {
       void recordSearchQuery({ scope: 'businesses', term: q, category, zero: rows.length === 0 })
     }
 
-    // BUG-05-04: IncludeTotal amplification fix
-    // Only allow includeTotal for internal/SSR requests (with x-ssr-request header)
-    // This prevents unauthenticated amplification attacks.
-    const isInternalRequest = request.headers['x-ssr-request'] === 'true'
-    if (!isInternalRequest || request.query?.includeTotal !== '1') return page
+    if (request.query?.includeTotal !== '1') return page
 
     const filterWhere = filterConditions.length ? `WHERE ${filterConditions.join(' AND ')}` : ''
-    // Use only WHERE params (exclude cursor params)
-    const cursorParamCount = cursor ? 2 : 0
-    const whereParamCount = filterParams.length - cursorParamCount
-    const countParams = filterParams.slice(0, whereParamCount)
     const { rows: counts } = await query(
       `SELECT count(*)::int AS total FROM published_businesses b ${filterWhere}`,
-      countParams,
+      filterParams,
     )
     // count(*) بدون GROUP BY همیشه یک ردیف دارد.
     return { ...page, total: counts[0].total }
@@ -165,22 +159,23 @@ export async function businessesRoutes(app) {
   // شناسه در URL فقط slug است؛ شناسه عددی برای پنل/ادمین است.
   app.get('/:slug', async (request) => {
     const value = String(request.params.slug)
+    const byId = isNumericId(value)
 
-    if (!SLUG_PATTERN.test(value)) {
+    if (!byId && !SLUG_PATTERN.test(value)) {
       throw new HttpError(400, 'نشانی کسب‌وکار معتبر نیست', { code: 'invalid_slug' })
     }
 
     const { rows } = await query(
       `SELECT ${DETAIL_COLUMNS}, b.created_at
          FROM published_businesses b
-        WHERE b.slug = $1`,
+        WHERE ${byId ? 'b.id = $1' : 'b.slug = $1'}`,
       [value],
     )
 
     const row = rows[0]
     if (!row) {
       // نشانی قدیمی کسب‌وکار (slug در پنل ویرایش می‌شود) → نشانی فعلی برای ۳۰۱.
-      const movedTo = await movedSlugPath('business', value)
+      const movedTo = byId ? null : await movedSlugPath('business', value)
       if (movedTo) {
         throw new HttpError(404, 'این کسب‌وکار نشانی تازه‌ای دارد', {
           code: 'moved',

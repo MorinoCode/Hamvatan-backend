@@ -210,9 +210,16 @@ export async function mediaRoutes(app) {
     (request, reply) => handleImageUpload(request, reply, '/api/media/classifieds'),
   )
 
+  app.post(
+    '/ad-requests/images',
+    { config: { rateLimit: config.rateLimits.publicUpload } },
+    (request, reply) => handleImageUpload(request, reply, '/api/media/ad-requests'),
+  )
+
   app.get('/media/ads/:file', serveStoredImage)
   app.get('/media/businesses/:file', serveStoredImage)
   app.get('/media/classifieds/:file', serveStoredImage)
+  app.get('/media/ad-requests/:file', serveStoredImage)
   // کاور خبر هم‌مبدأ سرو می‌شود تا سایت بتواند بدون مبدأ خارجی آن را نشان دهد.
   // نام فایل UUID است، پس کش طولانی و تغییرناپذیر امن است.
   app.get('/media/news/:file', serveStoredImage)

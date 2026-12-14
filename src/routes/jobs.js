@@ -118,8 +118,6 @@ export async function jobsRoutes(app) {
     if (search) {
       params.push(search.tsquery)
       tsIndex = params.length
-      params.push(q)
-      rawIndex = params.length
       params.push(search.like)
       likeIndex = params.length
       conditions.push(
@@ -128,7 +126,14 @@ export async function jobsRoutes(app) {
           OR j.search_vector @@ to_tsquery('simple', $${tsIndex}))`,
       )
     }
+    // فیلترهای صفحه (بدون cursor و بدون پارامتر خام scoreSql) برای شمارش اختیاری صفحه‌های دسته×شهر.
+    // شمارش فقط با `includeTotal=1` انجام می‌شود؛ فهرست‌های عادی همان قرارداد
+    // keyset بدون total را نگه می‌دارند.
+    const filterConditions = [...conditions]
+    const filterParams = [...params]
     if (search) {
+      params.push(q)
+      rawIndex = params.length
       scoreSql = relevanceScore({
         vector: 'j.search_vector',
         title: 'j.title',
@@ -138,11 +143,6 @@ export async function jobsRoutes(app) {
         bonus: `+ CASE WHEN coalesce(j.company_display_name, '') ILIKE $${likeIndex} THEN 0.1 ELSE 0 END`,
       })
     }
-    // فیلترهای صفحه (بدون cursor) برای شمارش اختیاری صفحه‌های دسته×شهر.
-    // شمارش فقط با `includeTotal=1` انجام می‌شود؛ فهرست‌های عادی همان قرارداد
-    // keyset بدون total را نگه می‌دارند.
-    const filterConditions = [...conditions]
-    const filterParams = [...params]
     if (cursor) {
       if (search) {
         const { score, createdAt, id } = decodeScoredCursor(cursor)
@@ -190,26 +190,16 @@ export async function jobsRoutes(app) {
       void recordSearchQuery({ scope: 'jobs', term: q, category, zero: rows.length === 0 })
     }
 
-    // BUG-03-07: IncludeTotal amplification fix
-    // Only allow includeTotal for internal/SSR requests (with x-ssr-request header)
-    // This prevents unauthenticated amplification attacks.
-    const isInternalRequest = request.headers['x-ssr-request'] === 'true'
-    if (!isInternalRequest || request.query?.includeTotal !== '1') return page
+    if (request.query?.includeTotal !== '1') return page
 
     const filterWhere = filterConditions.length ? `WHERE ${filterConditions.join(' AND ')}` : ''
-    // شمارش با پارامترهای ساختاریافته (جایگزین regex renumber)
-    // filterParams شامل تمام پارامترهای WHERE به ترتیب است.
-    // cursorParams شامل پارامترهای cursor است که در شمارش استفاده نمی‌شوند.
-    const cursorParamCount = cursor ? (search ? 3 : 2) : 0
-    const whereParamCount = filterParams.length - cursorParamCount
-    const countParams = filterParams.slice(0, whereParamCount)
     const { rows: counts } = await query(
       `SELECT count(*)::int AS total
          FROM active_job_ads j
          JOIN job_categories c ON c.id = j.category_id
          LEFT JOIN locations l ON l.id = j.location_id
         ${filterWhere}`,
-      countParams,
+      filterParams,
     )
     return { ...page, total: counts[0].total }
   })
@@ -403,11 +393,12 @@ export async function jobsRoutes(app) {
   // نشان دهد؛ آگهی paused/rejected/pending همچنان ۴۰۴ است.
   app.get('/:slug/similar', async (request) => {
     const value = String(request.params.slug)
+    const lookupCol = isNumericId(value) ? 'j.id' : 'j.slug'
 
     const { rows: base } = await query(
       `SELECT j.id, j.category_id
          FROM job_ads j
-        WHERE j.slug = $1
+        WHERE ${lookupCol} = $1
           AND (
             (j.status = 'active' AND j.published_at <= now())
             OR j.status = 'expired'
@@ -434,13 +425,14 @@ export async function jobsRoutes(app) {
   // شناسه در URL فقط slug است؛ شناسه عددی برای پنل/ادمین است.
   app.get('/:slug', async (request) => {
     const value = String(request.params.slug)
+    const lookupCol = isNumericId(value) ? 'j.id' : 'j.slug'
 
     const { rows } = await query(
       `SELECT ${DETAIL_COLUMNS}
          FROM active_job_ads j
          JOIN job_categories c ON c.id = j.category_id
          LEFT JOIN locations l ON l.id = j.location_id
-        WHERE j.slug = $1`,
+        WHERE ${lookupCol} = $1`,
       [value],
     )
 
@@ -452,7 +444,7 @@ export async function jobsRoutes(app) {
         `SELECT j.id, j.title, j.expires_at, c.slug AS category_slug
            FROM job_ads j
            JOIN job_categories c ON c.id = j.category_id
-          WHERE j.slug = $1
+          WHERE ${lookupCol} = $1
             AND (
               j.status = 'expired'
               OR (j.status = 'active' AND j.published_at <= now()

@@ -13,7 +13,7 @@ export const LISTING_TOKEN_PATTERN =
 // تصویر فقط از آپلود خود سایت پذیرفته می‌شود؛ همان مسیر عمومی `ad-requests`
 // چون آپلود فرم سایت همین‌جاست و فایل UUID غیرقابل حدس دارد.
 export const UPLOADED_IMAGE_PATTERN =
-  /^\/api\/media\/ad-requests\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpg|webp)$/i
+  /^\/api\/media\/(?:classifieds|ad-requests)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpg|webp)$/i
 
 export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
 const HTTP_URL_PATTERN = /^https?:\/\/[^\s]+$/i

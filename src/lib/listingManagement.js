@@ -289,11 +289,6 @@ export async function editManagedListing(kind, token, body) {
     const categoryId = await resolveCategory(kind, payload.categorySlug, client)
     const locationId = await resolveCity(payload.citySlug, client)
 
-    // اگر آگهی منقضی شده، تاریخ انقضا را به‌روز رسانی می‌کنیم تا پس از تأیید مجدد نمایش داده شود.
-    const expiresAtClause = row.expires_at && row.expires_at <= new Date()
-      ? `, expires_at = now() + ($${params.length + 1}::int * interval '1 day')`
-      : ''
-
     const params = [
       row.id,
       payload.title,
@@ -316,12 +311,12 @@ export async function editManagedListing(kind, token, body) {
       ]),
     ]
 
-    // If expired, add RENEWAL_DAYS as parameter for expires_at
+    // اگر آگهی منقضی شده، تاریخ انقضا را به‌روز رسانی می‌کنیم تا پس از تأیید مجدد نمایش داده شود.
+    let expiresAtClause = ''
     if (row.expires_at && row.expires_at <= new Date()) {
       params.push(RENEWAL_DAYS)
+      expiresAtClause = `, expires_at = now() + ($${params.length}::int * interval '1 day')`
     }
-
-    const extraParams = params.length - 2 // subtract id and title
     const setClause = kind === 'job'
       ? `SET title = $2, description = $3, category_id = $4, location_id = $5,
           employment_type = $6, company_name = $7, contact_email = $8,

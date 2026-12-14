@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { createHash, randomBytes } from 'node:crypto'
 import qrcode from 'qrcode'
 import { config } from '../config.js'
 import { query } from '../db/pool.js'
@@ -7,7 +6,7 @@ import { consumeAccountToken, issueAccountToken } from '../lib/accountTokens.js'
 import { HttpError } from '../lib/httpError.js'
 import {
   clearLoginThrottle,
-  loginThrottleKey,
+  progressiveDelayMs,
   readLoginThrottle,
   registerLoginFailure,
   retryAfterSeconds,
@@ -34,13 +33,12 @@ const LOGIN_FAILED_MESSAGE = 'ایمیل یا رمز عبور نادرست اس�
 /**
  * Helper to throw 429 with Retry-After header for login throttling.
  */
-function tooManyAttempts(retryAfterSeconds) {
-  const error = new HttpError(429, 'تعداد تلاش‌های ورود بیش از حد مجاز است. لطفاً بعداً تلاش کنید.', {
+function tooManyAttempts(retryAfter) {
+  return new HttpError(429, 'تعداد تلاش‌های ورود بیش از حد مجاز است. لطفاً بعداً تلاش کنید.', {
     code: 'too_many_attempts',
-    retryAfter: retryAfterSeconds,
+    retryAfter: Math.max(1, retryAfter),
+    headers: { 'Retry-After': String(Math.max(1, retryAfter)) },
   })
-  error.headers = { 'Retry-After': String(retryAfterSeconds) }
-  throw error
 }
 
 function toPublicUser(row) {
@@ -106,39 +104,10 @@ async function setupTwoFactor(userId) {
   return { secret, otpauthUrl, qrDataUrl, recoveryCodes }
 }
 
-/**
- * لاگین-state roller (enum: logged_in / reset_password / none)
- */
 export async function authRoutes(app) {
   // هیچ پاسخ احراز هویتی نباید در مرورگر یا پروکسی کش شود.
-  app.addHook('onRequest', async (_request, reply) => {
+  app.addHook('onSend', async (_request, reply) => {
     reply.header('Cache-Control', 'no-store')
-  })
-
-  // CSRF double-submit: کوکی csrf_token و هدر X-CSRF-Token
-  app.addHook('onRequest', async (request, reply) => {
-    if (request.method === 'GET' && request.url === '/auth/csrf-token') {
-      const csrfToken = randomBytes(32).toString('base64url')
-      reply.setCookie('csrf_token', csrfToken, {
-        httpOnly: true,
-        sameSite: 'strict',
-        secure: config.session.secureCookie,
-        path: '/',
-        maxAge: 24 * 60 * 60,
-      })
-      return reply.send({ csrf_token: csrfToken })
-    }
-
-    // All state-changing /api/auth/* routes need CSRF token
-    // BUG-07-03: Remove /signup and /login from exempt paths — they now require CSRF too.
-    // Frontend must fetch /auth/csrf-token first and include X-CSRF-Token header.
-    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method) && request.url.startsWith('/api/auth/')) {
-      const csrfCookie = request.cookies.csrf_token
-      const csrfHeader = request.headers['x-csrf-token']
-      if (!csrfCookie || !csrfHeader || csrfCookie !== csrfHeader) {
-        throw new HttpError(403, 'CSRF token نامعتبر است', { code: 'csrf_invalid' })
-      }
-    }
   })
 
   app.post('/signup', { config: { rateLimit: config.auth.signupRateLimit } }, async (request, reply) => {
@@ -326,9 +295,7 @@ export async function authRoutes(app) {
       const { rows: resetRows } = await query(
         `UPDATE users
            SET password_hash = $2,
-               updated_at = now(),
-               failed_login_attempts = 0,
-               locked_until = NULL
+               updated_at = now()
          WHERE id = $1
          RETURNING email`,
         [userId, passwordHash],
@@ -401,7 +368,7 @@ export async function authRoutes(app) {
   app.post(
     '/2fa/verify',
     { config: { rateLimit: config.auth.twoFactorRateLimit } },
-    async (request) => {
+    async (request, reply) => {
       const data = parseBody(
         z.object({
           challengeToken: z.string().trim().min(20).max(200),
@@ -431,7 +398,8 @@ export async function authRoutes(app) {
         valid = step !== null && Number(challenge.totp_last_step ?? 0) < step
       } else {
         const { rowCount } = await query(
-          `SELECT 1 FROM user_recovery_codes WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL`,
+          `UPDATE user_recovery_codes SET used_at = now()
+            WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL`,
           [challenge.user_id, hashRecoveryCode(data.code)],
         )
         valid = rowCount === 1
@@ -490,9 +458,10 @@ export async function authRoutes(app) {
   // مرحله دوم ورود: رمز عبور + کد دومرحله‌ای برای عملیات حساس.
   app.post('/step-up', { config: { rateLimit: config.auth.twoFactorRateLimit } }, async (request) => {
     if (!request.authUser) throw new HttpError(401, 'برای این کار باید وارد شوید', { code: 'unauthorized' })
+    if (!request.sessionTokenHash) throw new HttpError(401, 'نشست معتبر نیست', { code: 'unauthorized' })
 
     const data = parseBody(
-      z.object({ password: z.string().min(8).max(200), code: z.string().trim().min(6).max(20) }),
+      z.object({ password: z.string().min(1).max(200), code: z.string().trim().min(6).max(20) }),
       request.body,
     )
 
@@ -502,6 +471,9 @@ export async function authRoutes(app) {
     )
     const user = rows[0]
     if (!user) throw new HttpError(401, 'حساب پیدا نشد', { code: 'unauthorized' })
+    if (!user.totp_secret) {
+      throw new HttpError(409, 'ابتدا ورود دومرحله‌ای را فعال کنید', { code: 'setup_required' })
+    }
 
     const passwordCheck = await verifyPassword(data.password, user.password_hash)
     if (!passwordCheck.ok) {
@@ -511,16 +483,17 @@ export async function authRoutes(app) {
     const step = verifyTotp(user.totp_secret, request.authUser.email, data.code)
     if (step === null) {
       const { rowCount } = await query(
-        `SELECT 1 FROM user_recovery_codes WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL`,
+        `UPDATE user_recovery_codes SET used_at = now()
+          WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL`,
         [request.authUser.id, hashRecoveryCode(data.code)],
       )
       if (!rowCount) throw new HttpError(401, 'کد تأیید نادرست است', { code: 'invalid_code' })
     }
 
-    await query(
+    const { rowCount } = await query(
       `UPDATE user_sessions
           SET step_up_until = now() + make_interval(mins => $2::int)
-        WHERE id = $1`,
+        WHERE token_hash = $1`,
       [request.sessionTokenHash, config.auth.stepUpMinutes],
     )
     if (!rowCount) throw new HttpError(401, 'نشست معتبر نیست', { code: 'unauthorized' })
@@ -528,75 +501,107 @@ export async function authRoutes(app) {
     return { ok: true, stepUpMinutes: config.auth.stepUpMinutes }
   })
 
-  app.get('/auth/user', async (request) => {
+  app.get('/me', async (request) => ({
+    user: request.authUser ?? null,
+    security: {
+      twoFactorRequiredForStaff: config.auth.requirePrivilegedTwoFactor,
+    },
+  }))
+
+  app.get('/2fa/status', async (request) => {
     if (!request.authUser) throw new HttpError(401, 'برای این کار باید وارد شوید', { code: 'unauthorized' })
-    return {
-      user: request.authUser,
-      security: { twoFactorEnabled: request.authUser.totp_enabled_at ? true : false },
-    }
+    const { rows } = await query('SELECT totp_enabled_at FROM users WHERE id = $1', [request.authUser.id])
+    return { enabled: Boolean(rows[0]?.totp_enabled_at) }
   })
 
-  // ۲FA: تنظیم (create challenge) - فقط با step-up (BUG-07-02)
+  // ۲FA: تنظیم (secret + QR + ۱۰ کد بازیابی یک‌بارمصرف)
   app.post('/2fa/setup', { config: { rateLimit: config.auth.twoFactorRateLimit } }, async (request) => {
     if (!request.authUser) throw new HttpError(401, 'برای این کار باید وارد شوید', { code: 'unauthorized' })
-    if (!request.authUser.stepUpUntil || new Date(request.authUser.stepUpUntil).getTime() <= Date.now()) {
-      throw new HttpError(403, 'برای فعال‌سازی ورود دومرحله‌ای ابتدا تأیید هویت دومرحله‌ای را تایید کنید', { code: 'step_up_required' })
+    const { rows } = await query('SELECT totp_enabled_at FROM users WHERE id = $1', [request.authUser.id])
+    if (rows[0]?.totp_enabled_at) {
+      throw new HttpError(409, 'ورود دومرحله‌ای برای این حساب فعال است', { code: 'already_enabled' })
     }
 
     const { secret, otpauthUrl, qrDataUrl, recoveryCodes } = await setupTwoFactor(request.authUser.id)
+    await query('DELETE FROM user_recovery_codes WHERE user_id = $1 AND used_at IS NULL', [request.authUser.id])
+    for (const code of recoveryCodes) {
+      await query('INSERT INTO user_recovery_codes (user_id, code_hash) VALUES ($1, $2)', [
+        request.authUser.id,
+        hashRecoveryCode(code),
+      ])
+    }
     return { secret, otpauthUrl, qrDataUrl, recoveryCodes }
   })
 
-  // ۲FA: فعال‌سازی با کد TOTP - فقط با step-up (BUG-07-02)
+  // ۲FA: فعال‌سازی با کد ۶ رقمی TOTP
   app.post('/2fa/enable', { config: { rateLimit: config.auth.twoFactorRateLimit } }, async (request) => {
     if (!request.authUser) throw new HttpError(401, 'برای این کار باید وارد شوید', { code: 'unauthorized' })
-    if (!request.authUser.stepUpUntil || new Date(request.authUser.stepUpUntil).getTime() <= Date.now()) {
-      throw new HttpError(403, 'برای فعال‌سازی ورود دومرحله‌ای ابتدا تأیید هویت دومرحله‌ای را تایید کنید', { code: 'step_up_required' })
+
+    const data = parseBody(z.object({ code: z.string().trim().regex(/^\d{6}$/) }), request.body)
+    const { rows } = await query(
+      'SELECT totp_secret, totp_enabled_at FROM users WHERE id = $1',
+      [request.authUser.id],
+    )
+    const user = rows[0]
+    if (!user?.totp_secret) {
+      throw new HttpError(409, 'ابتدا تنظیمات ورود دومرحله‌ای را شروع کنید', { code: 'setup_required' })
+    }
+    if (user.totp_enabled_at) {
+      throw new HttpError(409, 'ورود دومرحله‌ای از قبل فعال است', { code: 'already_enabled' })
     }
 
-    const data = parseBody(z.object({ code: z.string().trim().min(6).max(6) }), request.body)
-    const { rows } = await query('SELECT totp_secret FROM users WHERE id = $1', [request.authUser.id])
-    const user = rows[0]
-    if (!user || !user.totp_secret) throw new HttpError(404, 'رکورد یافت نشد', { code: 'not_found' })
-
     const valid = verifyTotp(user.totp_secret, request.authUser.email, data.code)
-    if (!valid) throw new HttpError(401, 'کد تأیید نادرست است', { code: 'invalid_code' })
+    if (valid === null) throw new HttpError(401, 'کد تأیید نادرست است', { code: 'invalid_code' })
 
-    await query('UPDATE users SET totp_enabled_at = now() WHERE id = $1', [request.authUser.id])
+    await query(
+      `UPDATE users SET totp_enabled_at = now(), totp_last_step = NULL, updated_at = now() WHERE id = $1`,
+      [request.authUser.id],
+    )
     return { ok: true }
   })
 
-  // ۲FA: غیرفعال‌سازی - فقط با step-up (BUG-07-02)
-  app.post('/2fa/disable', { config: { rateLimit: config.auth.twoFactorRateLimit } }, async (request) => {
+  // ۲FA: غیرفعال‌سازی با رمز عبور + کد دومرحله‌ای یا بازیابی
+  app.post('/2fa/disable', { config: { rateLimit: config.auth.twoFactorRateLimit } }, async (request, reply) => {
     if (!request.authUser) throw new HttpError(401, 'برای این کار باید وارد شوید', { code: 'unauthorized' })
-    if (!request.authUser.stepUpUntil || new Date(request.authUser.stepUpUntil).getTime() <= Date.now()) {
-      throw new HttpError(403, 'برای غیرفعال‌سازی ورود دومرحله‌ای ابتدا تأیید هویت دومرحله‌ای را تایید کنید', { code: 'step_up_required' })
-    }
 
-    const data = parseBody(z.object({ password: z.string().min(8).max(200), code: z.string().trim().min(6).max(20) }), request.body)
+    const data = parseBody(z.object({ password: z.string().min(1).max(200), code: z.string().trim().min(6).max(20) }), request.body)
     const { rows } = await query('SELECT password_hash, totp_secret FROM users WHERE id = $1', [request.authUser.id])
     const user = rows[0]
     if (!user) throw new HttpError(401, 'حساب پیدا نشد', { code: 'unauthorized' })
 
     const passwordCheck = await verifyPassword(data.password, user.password_hash)
     if (!passwordCheck.ok) throw new HttpError(401, 'رمز عبور درست نیست', { code: 'invalid_credentials' })
+    if (!user.totp_secret) {
+      throw new HttpError(409, 'ابتدا ورود دومرحله‌ای را فعال کنید', { code: 'setup_required' })
+    }
 
     const step = verifyTotp(user.totp_secret, request.authUser.email, data.code)
     if (step === null) {
       const { rowCount } = await query(
-        `SELECT 1 FROM user_recovery_codes WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL`,
+        `UPDATE user_recovery_codes SET used_at = now()
+          WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL`,
         [request.authUser.id, hashRecoveryCode(data.code)],
       )
       if (!rowCount) throw new HttpError(401, 'کد تأیید نادرست است', { code: 'invalid_code' })
     }
 
-    await query('UPDATE users SET totp_secret = NULL, totp_enabled_at = NULL, updated_at = now() WHERE id = $1', [request.authUser.id])
+    await query(
+      `UPDATE users SET totp_secret = NULL, totp_enabled_at = NULL, totp_last_step = NULL, updated_at = now() WHERE id = $1`,
+      [request.authUser.id],
+    )
+    await query('DELETE FROM user_recovery_codes WHERE user_id = $1', [request.authUser.id])
     await revokeAllSessions(request.authUser.id)
+    const { token } = await issueSession({
+      userId: request.authUser.id,
+      ip: request.ip,
+      userAgent: request.headers['user-agent'],
+    })
+    setSessionCookie(reply, token)
     return { ok: true }
   })
 
   // خروج از سیستم
-  app.post('/logout', async (request) => {
+  app.post('/logout', async (request, reply) => {
     if (!request.authUser) throw new HttpError(401, 'برای این کار باید وارد شوید', { code: 'unauthorized' })
     await revokeSession(request.sessionTokenHash)
     reply.clearCookie(config.session.cookieName, { path: '/', httpOnly: true, sameSite: config.session.sameSite, secure: config.session.secureCookie })
