@@ -84,6 +84,7 @@ test('signup validates, rejects duplicates and creates an authenticated session'
   const me = await api('GET', '/auth/me', { cookie })
   assert.equal(me.status, 200)
   assert.equal(me.body.user.email, EMAIL)
+  assert.equal(me.body.user.emailVerified, false, '/me همان شکل کاربر login/signup را دارد')
   assert.equal(typeof me.body.security.twoFactorRequiredForStaff, 'boolean')
   assert.equal(me.headers['cache-control'], 'no-store')
 
@@ -116,6 +117,9 @@ test('login rejects unknown and wrong passwords, inactive accounts and locked ac
   await query("UPDATE users SET status = 'active' WHERE email = $1", [EMAIL])
 
   const throttleKey = loginThrottleKey(EMAIL)
+  // حساب غیرفعال با رمز درست هم مثل رمز غلط شمرده می‌شود (بدون oracle قفل).
+  const counted = await query('SELECT failures FROM login_throttles WHERE email_hash = $1', [throttleKey])
+  assert.equal(counted.rows[0]?.failures, 2)
   await query(
     `INSERT INTO login_throttles (email_hash, failures, locked_until)
      VALUES ($1, 5, now() + interval '10 minutes')
@@ -255,7 +259,11 @@ test('2FA setup, wrong code, enable, login challenge, TOTP and recovery code', a
     remoteAddress: '203.0.113.221',
   })
   assert.equal(recovery.status, 200, JSON.stringify(recovery.body))
-  cookie = secondCookie
+  // ورود دومرحله‌ای تازه نشست‌های قبلی (از جمله secondCookie) را باطل می‌کند.
+  const staleMe = await api('GET', '/auth/me', { cookie: secondCookie })
+  assert.equal(staleMe.body.user, null)
+  cookie = sessionCookie(recovery)
+  assert.ok(cookie)
 })
 
 test('step-up requires 2FA, rejects bad credentials and opens a short window', async () => {

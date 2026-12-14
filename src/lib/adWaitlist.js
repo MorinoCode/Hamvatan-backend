@@ -58,18 +58,23 @@ export async function promoteAdWaitlist({
       const booked = Number(usage[0].booked)
       if (!maxItems || booked >= maxItems) return false
 
+      // اول خود ردیف صف claim می‌شود: اگر بین SELECT بیرونی و این تراکنش لغو یا
+      // فعال شده باشد، جایگاهی برای آگهیِ ازصف‌خارج‌شده ساخته نمی‌شود.
+      const { rows: claimed } = await client.query(
+        `UPDATE ad_placement_waitlist
+            SET status = 'activated', activated_at = now()
+          WHERE id = $1 AND status = 'waiting'
+          RETURNING id`,
+        [row.id],
+      )
+      if (!claimed.length) return false
+
       // اگر ردیف قبلاً ساخته شده باشد (تکرار job)، ON CONFLICT آن را نگه می‌دارد.
       await client.query(
         `INSERT INTO ad_creative_placements (creative_id, placement_id)
          VALUES ($1, $2)
          ON CONFLICT (creative_id, placement_id) DO NOTHING`,
         [row.creative_id, row.placement_id],
-      )
-      await client.query(
-        `UPDATE ad_placement_waitlist
-            SET status = 'activated', activated_at = now()
-          WHERE id = $1 AND status = 'waiting'`,
-        [row.id],
       )
       return true
     })

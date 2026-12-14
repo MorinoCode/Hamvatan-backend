@@ -11,7 +11,9 @@ const runId = randomUUID().slice(0, 8)
 const okJob = `test_ok_${runId}`
 const failJob = `test_fail_${runId}`
 const leaseJob = `test_lease_${runId}`
-const testJobs = [okJob, failJob, leaseJob]
+const ownerJob = `test_owner_${runId}`
+const releaseJob = `test_release_${runId}`
+const testJobs = [okJob, failJob, leaseJob, ownerJob, releaseJob]
 const worker = `test-worker-${runId}`
 const statCreativeId = 9_000_000_000 + Number.parseInt(runId.slice(0, 6), 16)
 const logger = { info() {}, warn() {} }
@@ -124,6 +126,45 @@ test('a failing job is recorded with its error and does not break the tick', asy
   assert.match(row.last_error, /boom/)
   assert.equal(row.locked_until, null, 'lease بعد از خطا آزاد می‌شود')
   assert.equal(row.scheduled_ahead, true, 'job شکست‌خورده هم دوباره زمان‌بندی می‌شود')
+})
+
+test('a late finisher cannot clear a lease another worker now holds', async () => {
+  await makeDue(ownerJob)
+  await query(
+    `UPDATE scheduled_jobs SET locked_by = $2, locked_until = now() + interval '1 minute' WHERE name = $1`,
+    [ownerJob, `${worker}-new`],
+  )
+
+  const stale = await query('SELECT finish_scheduled_job($1, $2, $3, $4, $5) AS ok', [
+    ownerJob, 'ok', 1, null, `${worker}-old`,
+  ])
+  assert.equal(stale.rows[0].ok, false)
+  const held = await jobRow(ownerJob)
+  assert.equal(held.locked_by, `${worker}-new`, 'lease اجرای تازه باید بماند')
+  assert.equal(held.scheduled_ahead, false)
+
+  const owner = await query('SELECT finish_scheduled_job($1, $2, $3, $4, $5) AS ok', [
+    ownerJob, 'ok', 1, null, `${worker}-new`,
+  ])
+  assert.equal(owner.rows[0].ok, true)
+  assert.equal((await jobRow(ownerJob)).locked_until, null)
+})
+
+test('stopping releases claimed jobs that have not started yet', async () => {
+  await makeDue(releaseJob)
+  let calls = 0
+  const results = await runDueJobs({
+    jobs: [{ name: releaseJob, intervalMs: 60_000, handler: async () => { calls += 1 } }],
+    workerId: worker,
+    logger,
+    shouldStop: () => true,
+  })
+
+  assert.equal(calls, 0)
+  assert.deepEqual(results, [{ name: releaseJob, status: 'released' }])
+  const row = await jobRow(releaseJob)
+  assert.equal(row.locked_until, null)
+  assert.equal(row.scheduled_ahead, false, 'job آزادشده همچنان سررسیده می‌ماند')
 })
 
 test('ensure_ad_event_partitions creates current and future months idempotently', async () => {

@@ -659,6 +659,14 @@ test('audit log walks with a keyset cursor', async () => {
   assert.equal(first.statusCode, 200, first.body)
   const second = await patch(target.label)
   assert.equal(second.statusCode, 200, second.body)
+  const { rows: placementAudit } = await query(
+    `SELECT before_data, after_data FROM admin_audit_log
+      WHERE action = 'placement.update' AND entity_type = 'placement' AND entity_id = $1
+      ORDER BY id DESC LIMIT 2`,
+    [target.code],
+  )
+  assert.equal(placementAudit.length, 2, 'هر PATCH جایگاه یک ردیف audit می‌سازد')
+  assert.equal(placementAudit[0].after_data.label_fa, target.label)
 
   const page = await apiGet('/api/admin/audit?mode=cursor&limit=1', adminCookie)
   assert.equal(page.statusCode, 200, page.body)

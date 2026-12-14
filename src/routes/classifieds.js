@@ -19,7 +19,11 @@ import {
   renewManagedListing,
   rotateManagementToken,
 } from '../lib/listingManagement.js'
-import { exchangeEmailTokenForManagementToken, generateEmailManageToken } from '../lib/manageToken.js'
+import {
+  assertEmailLinkEnabled,
+  exchangeEmailTokenForManagementToken,
+  generateEmailManageToken,
+} from '../lib/manageToken.js'
 import {
   LISTING_TOKEN_PATTERN,
   assertImageDimensions,
@@ -277,6 +281,8 @@ export async function classifiedsRoutes(app) {
         return ad
       })
 
+      // پاسخ حاوی statusToken است؛ هرگز کش نشود.
+      reply.header('Cache-Control', 'no-store')
       return reply
         .code(201)
         .send(listingReceipt(row, { kind: 'classified', duplicate: duplicateOf !== null }))
@@ -352,6 +358,7 @@ export async function classifiedsRoutes(app) {
     { config: { rateLimit: config.adRequests.statusRateLimit } },
     async (request, reply) => {
       const token = String(request.params.token)
+      assertEmailLinkEnabled()
       if (!LISTING_TOKEN_PATTERN.test(token)) throw invalidToken()
       reply.header('Cache-Control', 'no-store')
 
@@ -379,6 +386,7 @@ export async function classifiedsRoutes(app) {
     '/status/email-token/exchange',
     { config: { rateLimit: config.adRequests.statusRateLimit } },
     async (request, reply) => {
+      assertEmailLinkEnabled()
       const data = parseBody(z.object({ emailToken: z.string().min(50).max(500) }), request.body)
       reply.header('Cache-Control', 'no-store')
 

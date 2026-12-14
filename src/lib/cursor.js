@@ -9,6 +9,17 @@ const ID_PATTERN = /^\d{1,18}$/
 // امتیاز relevance در SQL با round(...,6) ساخته می‌شود؛ همان قالب را می‌پذیریم.
 const SCORE_PATTERN = /^\d{1,6}(\.\d{1,6})?$/
 
+// regex به‌تنهایی «2026-02-31» یا ماه ۱۳ را رد نمی‌کند و Postgres روی آن‌ها
+// خطای 22008 می‌دهد (۵۰۰)؛ تاریخ تقویمی واقعی را اینجا بررسی می‌کنیم.
+function isRealTimestamp(value) {
+  if (!ISO_PATTERN.test(value)) return false
+  const [year, month, day, hour, minute, second] = value.match(/\d+/g).map(Number)
+  if (year < 1 || hour > 23 || minute > 59 || second > 59) return false
+  const date = new Date(Date.UTC(year, month - 1, day))
+  date.setUTCFullYear(year)
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+}
+
 export function encodeCursor(parts) {
   return Buffer.from(parts.join('|'), 'utf8').toString('base64url')
 }
@@ -39,7 +50,7 @@ export function decodeCursor(value, { withBucket = false } = {}) {
   const id = withBucket ? parts[2] : parts[1]
 
   if (!Number.isInteger(bucket) || bucket < 0 || bucket > 1) throw invalidCursor()
-  if (!ISO_PATTERN.test(createdAt)) throw invalidCursor()
+  if (!isRealTimestamp(createdAt)) throw invalidCursor()
   if (!ID_PATTERN.test(id)) throw invalidCursor()
 
   return { bucket, createdAt, id }
@@ -63,7 +74,7 @@ export function decodeScoredCursor(value) {
 
   const [score, createdAt, id] = parts
   if (!SCORE_PATTERN.test(score)) throw invalidCursor()
-  if (!ISO_PATTERN.test(createdAt)) throw invalidCursor()
+  if (!isRealTimestamp(createdAt)) throw invalidCursor()
   if (!ID_PATTERN.test(id)) throw invalidCursor()
 
   return { score, createdAt, id }

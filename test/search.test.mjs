@@ -263,3 +263,42 @@ test('origin header is not needed for public search, and caching stays public', 
   assert.match(response.headers['cache-control'] ?? '', /public/)
   assert.ok(ORIGIN.startsWith('http'))
 })
+
+test('special characters in q never reach tsquery syntax (no 500) on every list route', async () => {
+  for (const q of ['a:*&|!()', ':*&|!()', "o'brien; DROP TABLE x", '\\%_']) {
+    for (const path of ['jobs', 'classifieds', 'news', 'businesses']) {
+      const response = await app.inject({
+        method: 'GET',
+        url: `/api/${path}?q=${encodeURIComponent(q)}`,
+      })
+      assert.equal(response.statusCode, 200, `${path} q=${q}: ${response.body}`)
+      assert.ok(Array.isArray(response.json().items))
+    }
+  }
+})
+
+test('taxonomy lists active categories from each category table, including businesses', async () => {
+  for (const [path, label] of [
+    ['jobs', 'jobs'],
+    ['classifieds', 'classifieds'],
+    ['businesses', 'businesses'],
+  ]) {
+    const response = await app.inject({ method: 'GET', url: `/api/taxonomy/${path}` })
+    assert.equal(response.statusCode, 200, `${label}: ${response.body}`)
+    const body = response.json()
+    assert.ok(body.categories.some((category) => category.slug === PREFIX), `${label} category`)
+    assert.ok(Array.isArray(body.locations))
+  }
+
+  const all = await app.inject({ method: 'GET', url: '/api/taxonomy' })
+  assert.equal(all.statusCode, 200, all.body)
+  assert.ok(all.json().businesses.categories.some((category) => category.slug === PREFIX))
+
+  await query('UPDATE business_categories SET is_active = false WHERE slug = $1', [PREFIX])
+  try {
+    const hidden = await app.inject({ method: 'GET', url: '/api/taxonomy/businesses' })
+    assert.ok(!hidden.json().categories.some((category) => category.slug === PREFIX))
+  } finally {
+    await query('UPDATE business_categories SET is_active = true WHERE slug = $1', [PREFIX])
+  }
+})

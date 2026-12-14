@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { randomBytes } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { query, withTransaction } from '../db/pool.js'
 import { HttpError } from './httpError.js'
 import {
@@ -144,7 +144,9 @@ export async function loadManagedRow(kind, token, client = { query }, { forUpdat
  */
 export async function rotateManagementToken(kind, token, client = { query }) {
   const table = tableFor(kind)
-  const newToken = randomBytes(16).toString('hex') // 32-char hex = 128 bits
+  // public_token ستون uuid است و مسیرها فقط UUID با خط‌تیره می‌پذیرند (LISTING_TOKEN_PATTERN)؛
+  // hex خام در پاسخ بدون خط‌تیره برمی‌گشت و لینک جدید ۴۰۴ می‌داد.
+  const newToken = randomUUID()
   const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) // 30 days
 
   const { rows } = await client.query(

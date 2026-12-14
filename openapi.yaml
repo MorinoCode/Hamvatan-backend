@@ -323,7 +323,7 @@ components:
               enum: [classified]
             priceType:
               type: string
-              enum: [fixed, negotiable, free, monthly]
+              enum: [fixed, negotiable, free, per_month]
             priceAmount:
               type: integer
               nullable: true
@@ -434,7 +434,7 @@ components:
           type: string
         priceType:
           type: string
-          enum: [fixed, negotiable, free, monthly]
+          enum: [fixed, negotiable, free, per_month]
         priceAmount:
           type: integer
           minimum: 0
@@ -508,7 +508,7 @@ components:
           type: string
         priceType:
           type: string
-          enum: [fixed, negotiable, free, monthly]
+          enum: [fixed, negotiable, free, per_month]
         priceAmount:
           type: integer
         companyName:
@@ -1159,7 +1159,7 @@ paths:
           in: query
           schema:
             type: string
-            enum: [fixed, negotiable, free, monthly]
+            enum: [fixed, negotiable, free, per_month]
         - name: q
           in: query
           schema:

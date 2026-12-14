@@ -16,6 +16,7 @@ const PASSWORD = 'TwoFaBranchPass123'
 let app
 let cookie
 let secret = null
+let recoveryCodes = []
 
 function cookieOf(response) {
   const raw = response.headers['set-cookie']
@@ -73,6 +74,7 @@ test('enabling two-factor with a live code works once and rejects a second attem
   const setup = await api('POST', '/api/auth/2fa/setup')
   assert.equal(setup.status, 200, JSON.stringify(setup.body))
   secret = setup.body.secret
+  recoveryCodes = setup.body.recoveryCodes
   assert.ok(secret)
 
   const enabled = await api('POST', '/api/auth/2fa/enable', { body: { code: codeNow() } })
@@ -88,11 +90,19 @@ test('enabling two-factor with a live code works once and rejects a second attem
 })
 
 test('step-up accepts password plus a live code and opens the window', async () => {
+  const code = codeNow()
   const response = await api('POST', '/api/auth/step-up', {
-    body: { password: PASSWORD, code: codeNow() },
+    body: { password: PASSWORD, code },
   })
   assert.equal(response.status, 200, JSON.stringify(response.body))
   assert.equal(response.body.ok, true)
+
+  // همان کد TOTP دوباره پذیرفته نمی‌شود (ضد replay).
+  const replay = await api('POST', '/api/auth/step-up', {
+    body: { password: PASSWORD, code },
+  })
+  assert.equal(replay.status, 401, JSON.stringify(replay.body))
+  assert.equal(replay.body.code, 'invalid_code')
 })
 
 test('step-up rejects a wrong code without opening the window', async () => {
@@ -101,6 +111,34 @@ test('step-up rejects a wrong code without opening the window', async () => {
   })
   assert.equal(response.status, 401, JSON.stringify(response.body))
   assert.equal(response.body.code, 'invalid_code')
+})
+
+test('2FA login revokes older sessions and a recovery code works only once', async () => {
+  const oldCookie = cookie
+  const login = await api('POST', '/api/auth/login', { body: { email: EMAIL, password: PASSWORD }, auth: false })
+  assert.equal(login.status, 202, JSON.stringify(login.body))
+
+  const verified = await app.inject({
+    method: 'POST',
+    url: '/api/auth/2fa/verify',
+    headers: { origin: ORIGIN, 'content-type': 'application/json' },
+    remoteAddress: '203.0.113.143',
+    payload: JSON.stringify({ challengeToken: login.body.challengeToken, code: recoveryCodes[0] }),
+  })
+  assert.equal(verified.statusCode, 200, verified.body)
+  cookie = cookieOf(verified)
+
+  const stale = await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie: oldCookie } })
+  assert.equal(stale.json().user, null, 'session from before the 2FA login must be revoked')
+
+  const again = await api('POST', '/api/auth/login', { body: { email: EMAIL, password: PASSWORD }, auth: false })
+  assert.equal(again.status, 202, JSON.stringify(again.body))
+  const reused = await api('POST', '/api/auth/2fa/verify', {
+    body: { challengeToken: again.body.challengeToken, code: recoveryCodes[0] },
+    auth: false,
+  })
+  assert.equal(reused.status, 401, JSON.stringify(reused.body))
+  assert.equal(reused.body.code, 'invalid_code')
 })
 
 test('a legacy scrypt cost is upgraded on the next successful login', async () => {

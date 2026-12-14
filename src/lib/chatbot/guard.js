@@ -43,6 +43,13 @@ const EMAIL_PATTERN = /[^\s@]+@[^\s@]+\.[a-z]{2,}/i
 // شماره کارت/شناسه/تلفن با ۹ رقم یا بیشتر؛ سال و قیمت‌های کوتاه را نمی‌گیرد.
 const LONG_DIGITS = /(?:\d[\s-]?){9,}/
 
+// `\d` فقط ارقام ASCII را می‌بیند؛ شماره‌ای با ارقام فارسی/عربی باید هم تبدیل شود.
+function toLatinDigits(value) {
+  return value
+    .replace(/[۰-۹]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x0660))
+}
+
 /**
  * @param {string} rawMessage
  * @returns {'injection' | 'personal-data' | 'off-topic' | null}
@@ -52,8 +59,9 @@ export function inspectMessage(rawMessage) {
 
   if (INJECTION_PATTERNS.some((pattern) => pattern.test(normalized))) return 'injection'
 
-  const digitsOnly = String(rawMessage).replace(/[^\d]/g, '')
-  if (EMAIL_PATTERN.test(rawMessage) || LONG_DIGITS.test(rawMessage) || digitsOnly.length >= 9) {
+  const latinRaw = toLatinDigits(String(rawMessage))
+  const digitsOnly = latinRaw.replace(/[^\d]/g, '')
+  if (EMAIL_PATTERN.test(latinRaw) || LONG_DIGITS.test(latinRaw) || digitsOnly.length >= 9) {
     return 'personal-data'
   }
 

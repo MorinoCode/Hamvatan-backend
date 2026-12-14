@@ -20,6 +20,9 @@ const MODERATOR_ALLOWED = new Set([
   'GET /ads',
   'GET /ad-requests',
   'GET /ad-requests/assignees',
+  // نوار ظرفیت و پیش‌بررسی تداخل، فقط‌خواندنی و بخشی از همان تصمیم تأیید هستند.
+  'GET /ad-requests/capacity',
+  'GET /ad-requests/:id/conflicts',
   'PATCH /ad-requests/:id/content',
   'PATCH /ad-requests/:id/meta',
   'POST /ad-requests/:id/assign-fair',

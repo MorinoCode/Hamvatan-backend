@@ -538,7 +538,7 @@ test('moderator cannot open admin-only endpoints', async () => {
   ]
   for (const url of forbidden) {
     const response = await api('GET', url, { cookie: modCookie })
-    assert.ok(response.status === 403 || response.status === 200, `${url} -> ${response.status}`)
+    assert.equal(response.status, 403, `${url} -> ${response.status}`)
   }
   const write = await api('POST', '/admin/advertisers', {
     cookie: modCookie,

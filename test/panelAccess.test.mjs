@@ -66,8 +66,10 @@ test('a moderator sees only dashboard and review queue and cannot reach admin-on
   assert.equal(canOpenRoute('moderator', '/ad-requests?status=pending'), true)
   assert.equal(canOpenRoute('moderator', '/listings'), true)
   assert.equal(canOpenRoute('moderator', '/listings?kind=job'), true)
-  // پیشوند شبیه مسیر ممنوع نباید مسدود شود.
-  assert.equal(canOpenRoute('moderator', '/advertisers-public'), true)
+  assert.equal(canOpenRoute('moderator', '/content-reports'), true)
+  // ناظر با allowlist بسته کار می‌کند؛ مسیرهای ناشناخته یا غیرمجاز باز نمی‌شوند.
+  assert.equal(canOpenRoute('moderator', '/advertisers-public'), false)
+  assert.equal(canOpenRoute('moderator', '/ad-requests-extra'), false)
 })
 
 test('a plain user or guest cannot open any panel route', () => {

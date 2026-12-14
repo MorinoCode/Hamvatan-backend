@@ -317,3 +317,82 @@ test('classified: edit, renew, close and price validation with the same token', 
     'آگهی متفرقه بسته‌شده نباید عمومی باشد',
   )
 })
+
+test('rotate issues a dashed UUID token, invalidates the old one and also works on 410 expired tokens', async () => {
+  for (const [kind, collection, create] of [
+    ['job', 'jobs', createJob],
+    ['classified', 'classifieds', createClassified],
+  ]) {
+    const receipt = await create({ title: `آگهی چرخش توکن ${kind} ${runId}` })
+    const oldToken = receipt.statusToken
+
+    const rotated = await api('POST', `/api/${collection}/status/${oldToken}/rotate`)
+    assert.equal(rotated.statusCode, 200, rotated.body)
+    assert.equal(rotated.headers['cache-control'], 'no-store')
+    const { token: newToken, expiresAt } = rotated.json()
+    // توکن جدید باید همان قالب مسیرها را داشته باشد؛ وگرنه لینک جدید ۴۰۴ می‌شود.
+    assert.match(newToken, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
+    assert.ok(new Date(expiresAt).getTime() > Date.now())
+
+    assert.equal((await api('GET', `/api/${collection}/status/${newToken}`)).statusCode, 200)
+    assert.equal((await api('GET', `/api/${collection}/status/${oldToken}`)).statusCode, 404)
+    assert.equal((await api('POST', `/api/${collection}/status/${oldToken}/rotate`)).statusCode, 404)
+
+    // توکن منقضی: GET ۴۱۰، ولی rotate باید لینک تازه بدهد.
+    const table = kind === 'job' ? 'job_ads' : 'classified_ads'
+    await query(
+      `UPDATE ${table} SET manage_token_expires_at = now() - interval '1 minute' WHERE public_token = $1`,
+      [newToken],
+    )
+    const expired = await api('GET', `/api/${collection}/status/${newToken}`)
+    assert.equal(expired.statusCode, 410)
+    assert.equal(expired.json().code, 'manage_token_expired')
+    assert.equal((await api('POST', `/api/${collection}/status/${newToken}/renew`)).statusCode, 410)
+
+    const again = await api('POST', `/api/${collection}/status/${newToken}/rotate`)
+    assert.equal(again.statusCode, 200, again.body)
+    assert.equal((await api('GET', `/api/${collection}/status/${again.json().token}`)).statusCode, 200)
+  }
+})
+
+test('submission receipts are never cacheable and email-link routes are disabled (501) without RSA keys', async () => {
+  const jobReceipt = await api('POST', '/api/jobs', {
+    title: `رسید بدون کش ${runId}`,
+    description: 'شرح کامل موقعیت شغلی برای آزمون هدر کش رسید ثبت',
+    categorySlug: 'it',
+    employmentType: 'full-time',
+    companyName: 'شرکت آزمون کش',
+    contactEmail: jobEmail,
+  })
+  assert.equal(jobReceipt.statusCode, 201, jobReceipt.body)
+  assert.equal(jobReceipt.headers['cache-control'], 'no-store')
+
+  const clsReceipt = await api('POST', '/api/classifieds', {
+    title: `رسید متفرقه بدون کش ${runId}`,
+    description: 'توضیح کامل آگهی متفرقه برای آزمون هدر کش رسید ثبت',
+    categorySlug: 'housing',
+    priceType: 'negotiable',
+    contactName: 'آزمون کش',
+    contactEmail: classifiedEmail,
+  })
+  assert.equal(clsReceipt.statusCode, 201, clsReceipt.body)
+  assert.equal(clsReceipt.headers['cache-control'], 'no-store')
+
+  for (const [collection, token] of [
+    ['jobs', jobReceipt.json().statusToken],
+    ['classifieds', clsReceipt.json().statusToken],
+  ]) {
+    const link = await api('POST', `/api/${collection}/status/${token}/email-link`)
+    assert.equal(link.statusCode, 501)
+    assert.equal(link.json().code, 'email_link_disabled')
+    const exchange = await api('POST', `/api/${collection}/status/email-token/exchange`, {
+      emailToken: 'x'.repeat(60),
+    })
+    assert.equal(exchange.statusCode, 501)
+  }
+  const queued = await query('SELECT 1 FROM notification_outbox WHERE template = $1 AND recipient = ANY($2::text[])', [
+    'manage_link',
+    [jobEmail, classifiedEmail],
+  ])
+  assert.equal(queued.rows.length, 0)
+})

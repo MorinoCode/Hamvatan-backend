@@ -2346,6 +2346,11 @@ export async function adminRoutes(app) {
     const data = parseBody(placementPatchSchema, request.body)
 
     const hasBasePrice = Object.prototype.hasOwnProperty.call(request.body ?? {}, 'basePrice')
+    const { rows: beforeRows } = await query(
+      'SELECT id, code, label_fa, max_items, is_active, base_price FROM ad_placements WHERE code = $1',
+      [code],
+    )
+    if (!beforeRows[0]) throw new HttpError(404, 'این جایگاه پیدا نشد', { code: 'not_found' })
     const { rows } = await query(
       `UPDATE ad_placements
           SET label_fa = COALESCE($2, label_fa),
@@ -2357,6 +2362,14 @@ export async function adminRoutes(app) {
       [code, data.label ?? null, data.maxItems ?? null, data.isActive ?? null, hasBasePrice, data.basePrice ?? null],
     )
     if (!rows[0]) throw new HttpError(404, 'این جایگاه پیدا نشد', { code: 'not_found' })
+    await recordAudit({
+      request,
+      action: 'placement.update',
+      entityType: 'placement',
+      entityId: code,
+      before: beforeRows[0],
+      after: rows[0],
+    })
 
     return { ...toAdminPlacement(rows[0]), liveAds: 0, totalAds: 0, waiting: 0 }
   })
@@ -2399,6 +2412,13 @@ export async function adminRoutes(app) {
        RETURNING id, name, contact_email, website_url, created_at`,
       [data.name, data.contactEmail, data.websiteUrl],
     )
+    await recordAudit({
+      request,
+      action: 'advertiser.create',
+      entityType: 'advertiser',
+      entityId: rows[0].id,
+      after: rows[0],
+    })
     return reply.code(201).send(toAdminAdvertiser({ ...rows[0], campaign_count: 0, creative_count: 0 }))
   })
 
@@ -2407,6 +2427,11 @@ export async function adminRoutes(app) {
     const raw = request.body ?? {}
     const has = (key) => Object.prototype.hasOwnProperty.call(raw, key)
     const data = parseBody(advertiserPatchSchema, raw)
+    const { rows: beforeRows } = await query(
+      'SELECT id, name, contact_email, website_url FROM advertisers WHERE id = $1',
+      [id],
+    )
+    if (!beforeRows[0]) throw new HttpError(404, 'این آگهی‌دهنده پیدا نشد', { code: 'not_found' })
 
     // هر فیلد فقط وقتی نوشته می‌شود که کلیدش در بدنه آمده باشد؛ پس فرستادن
     // رشته خالی/null واقعاً مقدار را پاک می‌کند (COALESCE این را ممکن نمی‌کرد).
@@ -2428,6 +2453,14 @@ export async function adminRoutes(app) {
       ],
     )
     if (!rows[0]) throw new HttpError(404, 'این آگهی‌دهنده پیدا نشد', { code: 'not_found' })
+    await recordAudit({
+      request,
+      action: 'advertiser.update',
+      entityType: 'advertiser',
+      entityId: id,
+      before: beforeRows[0],
+      after: rows[0],
+    })
 
     return toAdminAdvertiser({ ...rows[0], campaign_count: 0, creative_count: 0 })
   })
@@ -2739,6 +2772,14 @@ export async function adminRoutes(app) {
        RETURNING expires_at`,
       [tokenHash, id, days, request.authUser.id],
     )
+    // لینک عمومی داده تجاری را بیرون می‌برد؛ ساختنش ثبت می‌شود ولی توکن/هش هرگز.
+    await recordAudit({
+      request,
+      action: 'campaign.report_link',
+      entityType: 'campaign',
+      entityId: id,
+      after: { days, expiresAt: linkRows[0].expires_at },
+    })
 
     return reply.code(201).send({
       token,
@@ -3244,6 +3285,9 @@ export async function adminRoutes(app) {
 
   app.post('/ad-requests/bulk', async (request) => {
     const body = parseBody(bulkSchema, request.body ?? {})
+    if (body.action === 'needs_info' && !body.note) {
+      throw unprocessable({ note: 'توضیح لازم است تا برای آگهی‌دهنده ارسال شود' })
+    }
     const results = []
     for (const rawId of body.ids) {
       const id = parseId(rawId)
@@ -3611,7 +3655,15 @@ export async function adminRoutes(app) {
       ],
     )
 
-    return reply.code(201).send(await loadBusiness(rows[0].id))
+    const created = await loadBusiness(rows[0].id)
+    await recordAudit({
+      request,
+      action: 'business.create',
+      entityType: 'business',
+      entityId: rows[0].id,
+      after: created,
+    })
+    return reply.code(201).send(created)
   })
 
   app.patch('/businesses/:id', async (request) => {
@@ -3690,7 +3742,16 @@ export async function adminRoutes(app) {
     // را به ۴۰۴ تبدیل کند.
     await rememberSlug('business', id, current.slug, slug)
 
-    return loadBusiness(id)
+    const updated = await loadBusiness(id)
+    await recordAudit({
+      request,
+      action: 'business.update',
+      entityType: 'business',
+      entityId: id,
+      before: toAdminBusiness(current),
+      after: updated,
+    })
+    return updated
   })
 
   // تغییر وضعیت انتشار بدون بازفرستادن کل فرم (از دکمه جدول).
@@ -3711,6 +3772,13 @@ export async function adminRoutes(app) {
       [id, isPublished],
     )
     if (!rows[0]) throw new HttpError(404, 'این کسب‌وکار پیدا نشد', { code: 'not_found' })
+    await recordAudit({
+      request,
+      action: isPublished ? 'business.publish' : 'business.unpublish',
+      entityType: 'business',
+      entityId: id,
+      after: { isPublished },
+    })
 
     return loadBusiness(id)
   })
@@ -3719,8 +3787,10 @@ export async function adminRoutes(app) {
     const id = parseId(request.params.id)
     // ارجاع‌های احتمالی (job_ads، advertisers) با ON DELETE SET NULL پاک می‌شوند
     // و هیچ ردیف یتیمی نمی‌ماند.
+    const before = await loadBusiness(id)
     const { rowCount } = await query('DELETE FROM companies WHERE id = $1', [id])
     if (!rowCount) throw new HttpError(404, 'این کسب‌وکار پیدا نشد', { code: 'not_found' })
+    await recordAudit({ request, action: 'business.delete', entityType: 'business', entityId: id, before })
 
     return { ok: true }
   })
@@ -4634,7 +4704,12 @@ export async function adminRoutes(app) {
     const id = parseId(request.params.id)
     const data = parseBody(teamPatchSchema, request.body ?? {})
     if (!data.role && !data.status) throw unprocessable({ role: 'حداقل یک تغییر لازم است' })
-    if (id === String(request.authUser.id) && (data.status === 'suspended' || data.role === 'member')) {
+    // درخواست‌دهنده همیشه admin است؛ هر تغییر نقش خود به غیر admin (حتی moderator/finance)
+    // دسترسی مدیریتی را می‌گیرد و اگر آخرین admin باشد پنل بی‌مدیر می‌ماند.
+    if (
+      id === String(request.authUser.id) &&
+      (data.status === 'suspended' || (data.role && data.role !== 'admin'))
+    ) {
       throw new HttpError(409, 'نمی‌توانید دسترسی حساب خودتان را حذف کنید', { code: 'self_lockout' })
     }
 

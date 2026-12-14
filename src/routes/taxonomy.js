@@ -25,15 +25,12 @@ const CLASSIFIED_CATEGORIES_QUERY = `
   ORDER BY sort_order, name_fa
 `
 
-// دسته‌بندی کسب‌وکارها — از companies distinct categorySlug است؛ در آینده می‌تواند جدولی جداگانه باشد
+// دسته‌بندی کسب‌وکارها (جدول business_categories؛ همان منبع پنل ادمین)
 const BUSINESS_CATEGORIES_QUERY = `
-  SELECT DISTINCT c.category_slug AS slug,
-         MAX(c.category_name) AS name_fa
-  FROM companies c
-  JOIN locations l ON l.id = c.location_id
-  WHERE l.is_active
-  GROUP BY c.category_slug
-  ORDER BY slug
+  SELECT slug, name_fa
+  FROM business_categories
+  WHERE is_active
+  ORDER BY sort_order, name_fa
 `
 
 export async function taxonomyRoutes(app) {

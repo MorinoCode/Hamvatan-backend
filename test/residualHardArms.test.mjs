@@ -185,7 +185,7 @@ test('saved alert subscriptions accept a single filter and are idempotent', asyn
       // null صریح، transformهای فیلتر را با مقدار تهی اجرا می‌کند.
       payload: { email, kind: 'job', categorySlug: null, q: 'ab' },
     })
-    assert.equal(onlyQuery.statusCode, 201, onlyQuery.body)
+    assert.equal(onlyQuery.statusCode, 202, onlyQuery.body)
 
     const repeated = await createSavedAlert({ email, kind: 'job', q: 'ab' })
     assert.equal(repeated.created, false)
@@ -200,7 +200,7 @@ test('saved alert subscriptions accept a single filter and are idempotent', asyn
       headers: { origin: 'http://localhost:5173' },
       payload: { email, kind: 'classified', categorySlug: categories[0].slug, q: null },
     })
-    assert.equal(onlyCategory.statusCode, 201, onlyCategory.body)
+    assert.equal(onlyCategory.statusCode, 202, onlyCategory.body)
   } finally {
     await query('DELETE FROM saved_search_alerts WHERE email = $1', [email])
   }

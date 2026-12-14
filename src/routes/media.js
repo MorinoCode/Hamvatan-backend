@@ -172,7 +172,8 @@ export async function mediaRoutes(app) {
   app.post(
     '/admin/ad-images',
     {
-      preHandler: requireRole('admin'),
+      // ناظر محتوای درخواست تبلیغ (از جمله تصویر) را ویرایش می‌کند؛ آپلود همان دامنه است.
+      preHandler: requireRole('admin', 'moderator'),
       config: { rateLimit: config.rateLimits.panelUpload },
     },
     (request, reply) => handleImageUpload(request, reply, config.uploads.publicPath),

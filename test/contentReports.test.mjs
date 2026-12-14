@@ -192,6 +192,34 @@ test('public report merges duplicates and validates its input', async () => {
   assert.equal(missing.body.code, 'target_not_found')
 })
 
+test('invalid reporter email gets a field-level 422', async () => {
+  const response = await api('POST', '/api/reports', {
+    body: {
+      targetType: 'classified',
+      targetId: classifiedId,
+      reason: 'spam',
+      reporterEmail: 'not-an-email',
+    },
+    remoteAddress: '203.0.113.177',
+  })
+  assert.equal(response.status, 422, response.body)
+  assert.ok(response.body.fields.reporterEmail)
+})
+
+test('public report route rate-limits one IP after five submissions', async () => {
+  const statuses = []
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const response = await api('POST', '/api/reports', {
+      // خبر، نه آگهی: شمارندهٔ آگهی در تست صف بعدی ثابت است.
+      body: { targetType: 'news', targetId: String(newsId), reason: 'spam' },
+      remoteAddress: '203.0.113.178',
+    })
+    statuses.push(response.status)
+  }
+  assert.deepEqual(statuses.slice(0, 5), [201, 201, 201, 201, 201])
+  assert.equal(statuses[5], 429)
+})
+
 test('job reports expose the public job URL to the panel', async () => {
   const inserted = await query(
     `INSERT INTO job_ads (slug, category_id, location_id, company_name, contact_email, title, description, status, published_at, expires_at)

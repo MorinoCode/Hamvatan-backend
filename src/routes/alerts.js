@@ -99,8 +99,8 @@ export async function alertsRoutes(app) {
         })
       }
 
-      return reply.code(created ? 201 : 200).send({
-        created,
+      // پاسخ یکنواخت: کد و بدنهٔ یکسان برای ردیف تازه و تکراری (بدون فیلد created).
+      return reply.code(202).send({
         message:
           'اگر این فیلترها تازه باشند، هشدار فعال شد و لینک مدیریت/لغو به ایمیل شما می‌رود. هر آگهی تازهٔ منطبق، حداکثر یک ایمیل دوره‌ای می‌فرستد.',
       })

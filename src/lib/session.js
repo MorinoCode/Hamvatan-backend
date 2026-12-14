@@ -21,7 +21,8 @@ export function normalizeIp(value) {
 
 const SESSION_SELECT = `
   SELECT s.id, s.user_id, s.last_used_at, s.step_up_until,
-         u.id AS account_id, u.email, u.display_name, u.role, u.totp_enabled_at
+         u.id AS account_id, u.email, u.display_name, u.role, u.totp_enabled_at,
+         u.email_verified_at, u.created_at
     FROM user_sessions s
     JOIN users u ON u.id = s.user_id
    WHERE s.token_hash = $1
@@ -62,6 +63,9 @@ export async function attachSession(request, reply) {
     email: row.email,
     displayName: row.display_name,
     role: row.role,
+    // همان شکل کاربر در login/signup؛ بدون این، /account پس از رفرش «ایمیل تأییدنشده» نشان می‌داد.
+    emailVerified: Boolean(row.email_verified_at),
+    createdAt: row.created_at,
     // پنل از همین دو فیلد برای «۲FA اجباری» و «تأیید مجدد» استفاده می‌کند.
     twoFactorEnabled: Boolean(row.totp_enabled_at),
     stepUpUntil: row.step_up_until ?? null,

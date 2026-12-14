@@ -36,6 +36,7 @@ after(async () => {
   await query('DELETE FROM saved_search_alerts WHERE email = $1', [EMAIL])
   if (jobId) await query('DELETE FROM job_ads WHERE id = $1', [jobId])
   if (classifiedId) await query('DELETE FROM classified_ads WHERE id = $1', [classifiedId])
+  await query('DELETE FROM notification_outbox WHERE recipient = $1', [CLASSIFIED_EMAIL])
   await query('DELETE FROM saved_search_alerts WHERE email = $1', [CLASSIFIED_EMAIL])
   await app?.close()
   await closePool()
@@ -60,10 +61,10 @@ test('registering an alert never returns the token and is idempotent', async () 
     categorySlug: 'it',
     q: MARKET,
   })
-  assert.equal(first.statusCode, 201)
+  assert.equal(first.statusCode, 202)
   const firstBody = first.json()
-  assert.equal(firstBody.created, true)
   assert.ok(!('token' in firstBody) && !JSON.stringify(firstBody).includes('public_token'))
+  assert.ok(!('created' in firstBody), 'پاسخ ثبت نباید وجود ایمیل را فاش کند')
 
   const second = await api('POST', '/api/alerts', {
     email: EMAIL,
@@ -71,8 +72,8 @@ test('registering an alert never returns the token and is idempotent', async () 
     categorySlug: 'it',
     q: MARKET,
   })
-  assert.equal(second.statusCode, 200)
-  assert.equal(second.json().created, false)
+  assert.equal(second.statusCode, 202)
+  assert.deepEqual(second.json(), firstBody)
 
   const { rows } = await query('SELECT public_token, status FROM saved_search_alerts WHERE email = $1', [
     EMAIL,
@@ -177,12 +178,27 @@ test('classified alerts match the classified view and throttle a fresh digest', 
   assert.ok(digest)
   assert.match(digest.payload.filterLabel, /آگهی متفرقه/)
 
+  // پنجره را عقب می‌بریم تا همان آگهی دوباره «تازه» باشد؛ فقط throttle جلوی
+  // digest دوم را می‌گیرد، و هشدارِ throttle‌شده اصلاً claim نمی‌شود (batch را پر نمی‌کند).
   await query(
-    `UPDATE saved_search_alerts SET last_notified_at = now() WHERE email = $1`,
+    `UPDATE saved_search_alerts
+        SET last_notified_at = now(), last_checked_at = '2000-01-01T00:00:00Z'
+      WHERE email = $1`,
     [CLASSIFIED_EMAIL],
   )
-  const throttled = await runSavedSearchAlerts({ logger: silent, now: new Date(Date.now() + 1000) })
-  assert.ok(throttled.throttled >= 1)
+  await runSavedSearchAlerts({ logger: silent, now: new Date(Date.now() + 1000) })
+  const { rows: afterThrottle } = await query(
+    `SELECT (SELECT count(*)::int FROM notification_outbox
+              WHERE recipient = $1 AND template = 'saved_alert') AS digests,
+            (SELECT last_checked_at FROM saved_search_alerts WHERE email = $1) AS checked_at`,
+    [CLASSIFIED_EMAIL],
+  )
+  assert.equal(afterThrottle[0].digests, digests.length, 'digest دوم نباید در صف برود')
+  assert.equal(
+    new Date(afterThrottle[0].checked_at).toISOString(),
+    '2000-01-01T00:00:00.000Z',
+    'هشدار throttle‌شده نباید claim یا جلو برده شود',
+  )
 })
 
 test('manage page exposes filters only, and unsubscribe is idempotent', async () => {

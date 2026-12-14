@@ -95,15 +95,15 @@ test('saved alert accepts a real category and returns an anonymous receipt', asy
   const response = await api('POST', '/api/alerts', {
     body: { email, kind: 'job', categorySlug: jobCategorySlug },
   })
-  assert.equal(response.status, 201, JSON.stringify(response.body))
-  assert.equal(response.body.created, true)
+  assert.equal(response.status, 202, JSON.stringify(response.body))
+  assert.equal(response.body.created, undefined)
   assert.equal(response.body.token, undefined)
 
   const again = await api('POST', '/api/alerts', {
     body: { email, kind: 'job', categorySlug: jobCategorySlug },
   })
-  assert.equal(again.status, 200, JSON.stringify(again.body))
-  assert.equal(again.body.created, false)
+  assert.equal(again.status, 202, JSON.stringify(again.body))
+  assert.deepEqual(again.body, response.body)
 })
 
 test('saved alert accepts a search term without a category', async () => {
@@ -112,7 +112,7 @@ test('saved alert accepts a search term without a category', async () => {
   const response = await api('POST', '/api/alerts', {
     body: { email, kind: 'classified', q: '  دوچرخه  ' },
   })
-  assert.equal(response.status, 201, JSON.stringify(response.body))
+  assert.equal(response.status, 202, JSON.stringify(response.body))
 
   const { rows } = await query('SELECT public_token, q, category_slug FROM saved_search_alerts WHERE email = $1', [
     email,

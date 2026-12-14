@@ -1,5 +1,6 @@
 import { createSign, createVerify } from 'node:crypto'
 import { config } from '../config.js'
+import { HttpError } from './httpError.js'
 
 const ALGORITHM = 'RS256'
 const TOKEN_TTL_SECONDS = 60 * 60 // 1 hour for email links
@@ -12,6 +13,16 @@ function getPrivateKey() {
 
 function getPublicKey() {
   return config.jwt?.publicKey ?? `-----BEGIN PUBLIC KEY-----\n${config.JWT_REFRESH_SECRET}\n-----END PUBLIC KEY-----`
+}
+
+/**
+ * مسیرهای email-link / email-token/exchange فقط وقتی فعال‌اند که `config.jwt` (جفت‌کلید RSA)
+ * تنظیم شده باشد. بدون آن، JWT_SECRET رشتهٔ خام است و امضا خطای ۵۰۰ می‌دهد؛ صریحاً ۵۰۱ می‌دهیم.
+ */
+export function assertEmailLinkEnabled() {
+  if (!config.jwt?.privateKey || !config.jwt?.publicKey) {
+    throw new HttpError(501, 'لینک مدیریت ایمیلی فعال نیست', { code: 'email_link_disabled' })
+  }
 }
 
 /**

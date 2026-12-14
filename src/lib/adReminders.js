@@ -1,4 +1,4 @@
-import { query } from '../db/pool.js'
+import { query, withTransaction } from '../db/pool.js'
 
 // یادآوری SLA: درخواست باز بیش از ۴۸ ساعت، حداکثر یک بار در روز به اعضای فعال
 // تیم اطلاع داده می‌شود. گیرنده عمداً ایمیل تیم است، نه آگهی‌دهنده؛ این هشدار
@@ -8,7 +8,11 @@ const STALE_HOURS = 48
 const REMIND_EVERY = "interval '24 hours'"
 const BATCH_SIZE = 50
 
-export async function remindStaleAdRequests({ logger = console, runQuery = query } = {}) {
+export async function remindStaleAdRequests({
+  logger = console,
+  runQuery = query,
+  withTx = withTransaction,
+} = {}) {
   const { rows: stale } = await runQuery(
     `SELECT r.id, r.title, r.advertiser_name, r.created_at,
             floor(extract(epoch FROM now() - r.created_at) / 3600)::int AS age_hours
@@ -29,26 +33,40 @@ export async function remindStaleAdRequests({ logger = console, runQuery = query
   )
   if (!team.length) return { reminded: 0, recipients: 0 }
 
+  let reminded = 0
   for (const request of stale) {
-    for (const member of team) {
-      await runQuery(
-        `INSERT INTO notification_outbox (request_id, recipient, template, payload)
-         VALUES ($1, $2, 'ad_request_overdue', $3::jsonb)`,
-        [
-          request.id,
-          member.email,
-          JSON.stringify({
-            title: request.title || request.advertiser_name,
-            advertiserName: request.advertiser_name,
-            ageHours: request.age_hours,
-          }),
-        ],
+    // claim و درج ایمیل‌ها در یک تراکنش: خطای وسط حلقه نیمی از تیم را دوبار
+    // ایمیل نمی‌کند و اجرای هم‌پوشان همان درخواست را دوباره یادآوری نمی‌کند.
+    const claimed = await withTx(async (client) => {
+      const { rows } = await client.query(
+        `UPDATE ad_requests SET last_reminder_at = now()
+          WHERE id = $1
+            AND (last_reminder_at IS NULL OR last_reminder_at < now() - ${REMIND_EVERY})
+          RETURNING id`,
+        [request.id],
       )
-    }
-    await query('UPDATE ad_requests SET last_reminder_at = now() WHERE id = $1', [request.id])
+      if (!rows.length) return false
+      for (const member of team) {
+        await client.query(
+          `INSERT INTO notification_outbox (request_id, recipient, template, payload)
+           VALUES ($1, $2, 'ad_request_overdue', $3::jsonb)`,
+          [
+            request.id,
+            member.email,
+            JSON.stringify({
+              title: request.title || request.advertiser_name,
+              advertiserName: request.advertiser_name,
+              ageHours: request.age_hours,
+            }),
+          ],
+        )
+      }
+      return true
+    })
+    if (claimed) reminded += 1
   }
 
-  const result = { reminded: stale.length, recipients: team.length }
+  const result = { reminded, recipients: team.length }
   logger.info?.(result, 'stale ad requests reminded')
   return result
 }

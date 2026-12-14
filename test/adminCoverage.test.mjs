@@ -598,6 +598,16 @@ test('business directory supports options, create, filter, patch, publish and de
   assert.equal(removed.status, 200)
   const removedAgain = await api('DELETE', `/admin/businesses/${createdBusiness.body.id}`)
   assert.equal(removedAgain.status, 404)
+
+  // هر تغییر کسب‌وکار (ساخت/ویرایش/انتشار/حذف) در audit ثبت می‌شود.
+  const { rows: auditRows } = await query(
+    `SELECT action FROM admin_audit_log WHERE entity_type = 'business' AND entity_id = $1`,
+    [String(createdBusiness.body.id)],
+  )
+  const actions = new Set(auditRows.map((row) => row.action))
+  for (const action of ['business.create', 'business.update', 'business.publish', 'business.delete']) {
+    assert.ok(actions.has(action), `${action} -> ${[...actions].join(',')}`)
+  }
 })
 
 test('global search, team list, audit and outbox endpoints answer with real rows', async () => {
@@ -664,6 +674,13 @@ test('step-up protected team changes and CSV export refuse without a fresh sessi
   })
   assert.equal(selfLockout.status, 409)
   assert.equal(selfLockout.body.code, 'self_lockout')
+
+  // تنزل خود به نقش کارمندی دیگر هم دسترسی admin را می‌گیرد.
+  const selfDemote = await api('PATCH', `/admin/team/${adminId}`, {
+    body: { role: 'moderator', version: 1 },
+  })
+  assert.equal(selfDemote.status, 409)
+  assert.equal(selfDemote.body.code, 'self_lockout')
 
   const promoted = await api('PATCH', `/admin/team/${moderatorId}`, {
     body: { role: 'finance', version: 1 },
@@ -763,6 +780,12 @@ test('bulk approve/needs-info, business filters and news queue filters execute t
   assert.equal(approved.body.results.length, 1)
 
   const asking = await submitRequest({ title: `${NAME} bulk needs info ${runId}` })
+  // همان قاعدهٔ مسیر تکی: درخواست اطلاعات بدون توضیح برای آگهی‌دهنده ارسال نمی‌شود.
+  const noNote = await api('POST', '/admin/ad-requests/bulk', {
+    body: { ids: [asking.id], action: 'needs_info' },
+  })
+  assert.equal(noNote.status, 422, JSON.stringify(noNote.body))
+
   const needsInfo = await api('POST', '/admin/ad-requests/bulk', {
     body: { ids: [asking.id], action: 'needs_info', note: 'اطلاعات بیشتر بفرستید' },
   })

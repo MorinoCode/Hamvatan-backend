@@ -193,7 +193,13 @@ export function defaultWorkerId() {
  * یک tick: jobهای سررسیده از رجیستری را اجرا می‌کند. خطای یک job بقیه را
  * متوقف نمی‌کند و در DB با آخرین خطا ثبت می‌شود.
  */
-export async function runDueJobs({ jobs, workerId, logger = console, limit = 10 } = {}) {
+export async function runDueJobs({
+  jobs,
+  workerId,
+  logger = console,
+  limit = 10,
+  shouldStop = () => false,
+} = {}) {
   if (!Array.isArray(jobs) || jobs.length === 0) return []
 
   const byName = new Map(jobs.map((job) => [job.name, job]))
@@ -204,20 +210,37 @@ export async function runDueJobs({ jobs, workerId, logger = console, limit = 10 
 
   const results = []
   for (const { job_name: name } of claimed) {
+    if (shouldStop()) {
+      // خاموشی: job شروع‌نشده را نگه نمی‌داریم؛ lease آزاد می‌شود تا نمونهٔ دیگر
+      // بدون ۵ دقیقه انتظار آن را بگیرد و SIGTERM پشت jobهای طولانی گیر نکند.
+      await query(
+        'UPDATE scheduled_jobs SET locked_until = NULL, locked_by = NULL WHERE name = $1 AND locked_by = $2',
+        [name, workerId],
+      ).catch((releaseError) => logger.warn?.({ err: releaseError }, 'scheduled job release failed'))
+      results.push({ name, status: 'released' })
+      continue
+    }
     const job = byName.get(name)
     const startedAt = Date.now()
     try {
       const outcome = await job.handler()
       const durationMs = Date.now() - startedAt
-      await query('SELECT finish_scheduled_job($1, $2, $3, $4)', [name, 'ok', durationMs, null])
+      await query('SELECT finish_scheduled_job($1, $2, $3, $4, $5)', [
+        name,
+        'ok',
+        durationMs,
+        null,
+        workerId,
+      ])
       results.push({ name, status: 'ok', durationMs, outcome: outcome ?? null })
     } catch (error) {
       const durationMs = Date.now() - startedAt
-      await query('SELECT finish_scheduled_job($1, $2, $3, $4)', [
+      await query('SELECT finish_scheduled_job($1, $2, $3, $4, $5)', [
         name,
         'failed',
         durationMs,
         error?.message ?? String(error),
+        workerId,
       ]).catch((finishError) => logger.warn?.({ err: finishError }, 'scheduled job finish failed'))
       logger.warn?.({ err: error, job: name, durationMs }, 'scheduled job failed')
       results.push({ name, status: 'failed', durationMs, error: error?.message ?? String(error) })
@@ -255,7 +278,12 @@ export function startScheduler({
           await syncSchedules(registry)
           synced = true
         }
-        results = await runDueJobs({ jobs: registry, workerId, logger })
+        results = await runDueJobs({
+          jobs: registry,
+          workerId,
+          logger,
+          shouldStop: () => stopped,
+        })
       } catch (error) {
         logger.warn?.({ err: error }, 'scheduler tick failed')
         results = []

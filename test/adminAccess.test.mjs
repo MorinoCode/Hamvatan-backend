@@ -61,6 +61,16 @@ test('policy allowlist is explicit and deny-by-default', () => {
     true,
   )
   assert.equal(canAccessAdminRoute({ role: 'moderator', method: 'POST', url: '/admin/ad-requests/:id/approve' }), true)
+  assert.equal(canAccessAdminRoute({ role: 'moderator', method: 'GET', url: '/admin/ad-requests/capacity' }), true)
+  assert.equal(
+    canAccessAdminRoute({ role: 'moderator', method: 'GET', url: '/admin/ad-requests/:id/conflicts' }),
+    true,
+  )
+  assert.equal(canAccessAdminRoute({ role: 'finance', method: 'GET', url: '/admin/ad-requests/capacity' }), false)
+  assert.equal(
+    canAccessAdminRoute({ role: 'finance', method: 'POST', url: '/admin/campaigns/:id/report-link' }),
+    false,
+  )
   assert.equal(canAccessAdminRoute({ role: 'moderator', method: 'PATCH', url: '/admin/placements/:code' }), false)
   assert.equal(canAccessAdminRoute({ role: 'moderator', method: 'GET', url: '/admin/team' }), false)
   assert.equal(canAccessAdminRoute({ role: 'moderator', method: 'DELETE', url: '/admin/ads/:id' }), false)

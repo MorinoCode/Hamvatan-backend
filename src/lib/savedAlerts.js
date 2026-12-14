@@ -189,8 +189,11 @@ function matchUrl(kind, slug) {
  * یک دور dispatch: هشدارهای فعال را می‌خواند، تطبیق می‌دهد و برای هر هشدار
  * حداکثر یک ایمیل digest در صف می‌گذارد.
  *
- * - throttle: اگر کمتر از `minNotifyMinutes` از ایمیل قبلی گذشته باشد، این دور
- *   رد می‌شود **بدون** جلو بردن last_checked_at تا آگهی‌ها گم نشوند.
+ * - throttle: اگر کمتر از `minNotifyMinutes` از ایمیل قبلی گذشته باشد، هشدار
+ *   این دور اصلاً claim نمی‌شود (فیلتر در SQL، پیش از LIMIT) و last_checked_at
+ *   جلو نمی‌رود تا آگهی‌ها گم نشوند. اگر فیلتر بعد از LIMIT بود، ردیف‌های
+ *   throttle‌شده (که last_checked_at قدیمی دارند) کل batch را پر می‌کردند و
+ *   هشدارهای دیگر هرگز بررسی نمی‌شدند.
  * - به‌روزرسانی last_checked_at و درج outbox در یک تراکنش‌اند تا ری‌استارت
  *   بین این دو، ایمیل تکراری نسازد.
  */
@@ -200,23 +203,16 @@ export async function runSavedSearchAlerts({ logger = console, now = new Date() 
             last_checked_at, last_notified_at
        FROM saved_search_alerts
       WHERE status = 'active'
+        AND (last_notified_at IS NULL
+             OR last_notified_at <= $2::timestamptz - make_interval(mins => $3::int))
       ORDER BY last_checked_at NULLS FIRST, id
       LIMIT $1`,
-    [config.savedAlerts.batchSize],
+    [config.savedAlerts.batchSize, now, config.savedAlerts.minNotifyMinutes],
   )
 
-  const stats = { checked: alerts.length, matched: 0, enqueued: 0, throttled: 0 }
-  const minIntervalMs = config.savedAlerts.minNotifyMinutes * 60 * 1000
+  const stats = { checked: alerts.length, matched: 0, enqueued: 0 }
 
   for (const alert of alerts) {
-    if (
-      alert.last_notified_at &&
-      now.getTime() - new Date(alert.last_notified_at).getTime() < minIntervalMs
-    ) {
-      stats.throttled += 1
-      continue
-    }
-
     const since = matchWindow(alert, now)
     const rows = await findMatches(alert, since)
     if (!rows.length) {

@@ -227,6 +227,7 @@ test('waitlist promotion skips a full placement and activates a free one', async
           query: async (sql) => {
             statements.push(sql)
             if (sql.includes('SELECT p.max_items')) return { rows: [usage] }
+            if (sql.includes('UPDATE ad_placement_waitlist')) return { rows: [{ id: candidate.id }] }
             return { rows: [] }
           },
         }),
@@ -242,6 +243,45 @@ test('waitlist promotion skips a full placement and activates a free one', async
   assert.equal(free.result.activated, 1)
   assert.ok(free.statements.some((sql) => sql.includes('INSERT INTO ad_creative_placements')))
   assert.ok(free.statements.some((sql) => sql.includes('UPDATE ad_placement_waitlist')))
+})
+
+test('waitlist promotion never places a creative whose queue row was already taken', async () => {
+  const statements = []
+  const result = await promoteAdWaitlist({
+    logger: quiet,
+    runQuery: async () => ({ rows: [{ id: 1, creative_id: 2, placement_id: 3, campaign_id: 4 }] }),
+    withTx: async (work) =>
+      work({
+        query: async (sql) => {
+          statements.push(sql)
+          if (sql.includes('SELECT p.max_items')) return { rows: [{ max_items: 2, booked: 0 }] }
+          return { rows: [] }
+        },
+      }),
+  })
+  assert.equal(result.activated, 0)
+  assert.ok(!statements.some((sql) => sql.includes('INSERT INTO ad_creative_placements')))
+})
+
+test('stale ad reminders enqueue nothing for a request another run already claimed', async () => {
+  const txStatements = []
+  const result = await remindStaleAdRequests({
+    logger: quiet,
+    runQuery: async (sql) => {
+      if (sql.includes('FROM ad_requests')) return { rows: [{ id: 1, title: 't', age_hours: 72 }] }
+      if (sql.includes('FROM users')) return { rows: [{ email: 'team@example.test' }] }
+      return { rows: [] }
+    },
+    withTx: async (work) =>
+      work({
+        query: async (sql) => {
+          txStatements.push(sql)
+          return { rows: [] }
+        },
+      }),
+  })
+  assert.deepEqual(result, { reminded: 0, recipients: 1 })
+  assert.ok(!txStatements.some((sql) => sql.includes('INSERT INTO notification_outbox')))
 })
 
 test('ipv6 masking falls back for unparseable input and masks a /64 otherwise', () => {

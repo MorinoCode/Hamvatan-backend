@@ -104,6 +104,29 @@ async function setupTwoFactor(userId) {
   return { secret, otpauthUrl, qrDataUrl, recoveryCodes }
 }
 
+/**
+ * عامل دوم را مصرف می‌کند: TOTP فقط اگر گام زمانی‌اش از آخرین گام مصرف‌شده جلوتر
+ * باشد (UPDATE شرطی = ضد replay حتی با درخواست هم‌زمان)، یا کد بازیابی یک‌بارمصرف.
+ */
+async function consumeSecondFactor({ userId, secret, email, code }) {
+  if (/^\d{6}$/.test(code)) {
+    const step = verifyTotp(secret, email, code)
+    if (step === null) return false
+    const { rowCount } = await query(
+      `UPDATE users SET totp_last_step = $2
+        WHERE id = $1 AND (totp_last_step IS NULL OR totp_last_step < $2)`,
+      [userId, step],
+    )
+    return rowCount === 1
+  }
+  const { rowCount } = await query(
+    `UPDATE user_recovery_codes SET used_at = now()
+      WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL`,
+    [userId, hashRecoveryCode(code)],
+  )
+  return rowCount === 1
+}
+
 export async function authRoutes(app) {
   // هیچ پاسخ احراز هویتی نباید در مرورگر یا پروکسی کش شود.
   app.addHook('onSend', async (_request, reply) => {
@@ -186,7 +209,8 @@ export async function authRoutes(app) {
     const storedHash = existing?.password_hash ?? (await dummyHashPromise)
     const passwordCheck = await verifyPassword(data.password, storedHash)
 
-    if (!existing || !passwordCheck.ok) {
+    // حساب غیرفعال هم شکست حساب می‌شود؛ وگرنه نبودِ قفل پس از چند تلاش لو می‌داد رمز درست است.
+    if (!existing || !passwordCheck.ok || existing.status !== 'active') {
       const outcome = await registerLoginFailure({ email: data.email })
 
       // تأخیر تدریجی: تلاش پیاپی کند می‌شود بدون اینکه کاربر عادی آسیب ببیند.
@@ -200,11 +224,6 @@ export async function authRoutes(app) {
 
     // رمز درست: شمارنده‌ی تلاش‌های ناموفق پاک می‌شود.
     await clearLoginThrottle({ email: data.email }).catch(() => {})
-
-    // حساب غیرفعال: همان ۴۰۱ generic برای جلوگیری از oracle (BUG-07-04)
-    if (existing.status !== 'active') {
-      throw new HttpError(401, LOGIN_FAILED_MESSAGE, { code: 'invalid_credentials' })
-    }
 
     if (existing.totp_enabled_at) {
       await query(
@@ -239,7 +258,7 @@ export async function authRoutes(app) {
     )
 
     // قبل از انتشار نشست جدید، همه‌ی نشست‌های قبلی را باطل می‌کنیم (جلوگیری از session fixation)
-    await revokeAllSessions(existing.id).catch(() => {})
+    await revokeAllSessions(existing.id)
 
     const { token } = await issueSession({
       userId: existing.id,
@@ -310,6 +329,7 @@ export async function authRoutes(app) {
         [userId],
       )
       await revokeAllSessions(userId)
+      await query('DELETE FROM two_factor_challenges WHERE user_id = $1', [userId])
 
       return { ok: true }
     },
@@ -379,7 +399,7 @@ export async function authRoutes(app) {
 
       const { rows } = await query(
         `SELECT c.id, c.user_id, c.token_hash, c.attempts, u.email, u.display_name, u.role,
-                 u.status, u.totp_secret, u.totp_enabled_at, u.totp_last_step,
+                 u.status, u.totp_secret, u.totp_enabled_at,
                  u.email_verified_at, u.created_at
            FROM two_factor_challenges c
            JOIN users u ON u.id = c.user_id
@@ -391,19 +411,12 @@ export async function authRoutes(app) {
         throw new HttpError(401, 'کد ورود نامعتبر است؛ دوباره تلاش کنید', { code: 'invalid_challenge' })
       }
 
-      let valid = false
-      let step = null
-      if (/^\d{6}$/.test(data.code)) {
-        step = verifyTotp(challenge.totp_secret, challenge.email, data.code)
-        valid = step !== null && Number(challenge.totp_last_step ?? 0) < step
-      } else {
-        const { rowCount } = await query(
-          `UPDATE user_recovery_codes SET used_at = now()
-            WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL`,
-          [challenge.user_id, hashRecoveryCode(data.code)],
-        )
-        valid = rowCount === 1
-      }
+      const valid = await consumeSecondFactor({
+        userId: challenge.user_id,
+        secret: challenge.totp_secret,
+        email: challenge.email,
+        code: data.code,
+      })
 
       if (!valid) {
         const { rows: attemptRows } = await query(
@@ -423,18 +436,18 @@ export async function authRoutes(app) {
         })
       }
 
-      await query(
-        `UPDATE two_factor_challenges SET consumed_at = now() WHERE id = $1`,
+      // مصرف شرطی: دو درخواست هم‌زمان با یک چالش فقط یک نشست می‌سازند.
+      const { rowCount: consumed } = await query(
+        `UPDATE two_factor_challenges SET consumed_at = now() WHERE id = $1 AND consumed_at IS NULL`,
         [challenge.id],
       )
-      await query(
-        `UPDATE users
-            SET totp_last_step = COALESCE($2, totp_last_step),
-                last_login_at = now(), updated_at = now()
-          WHERE id = $1`,
-        [challenge.user_id, step],
-      )
+      if (!consumed) {
+        throw new HttpError(401, 'کد ورود نامعتبر است؛ دوباره تلاش کنید', { code: 'invalid_challenge' })
+      }
+      await query(`UPDATE users SET last_login_at = now(), updated_at = now() WHERE id = $1`, [challenge.user_id])
 
+      // مثل ورود بدون ۲FA: نشست‌های قبلی باطل می‌شوند.
+      await revokeAllSessions(challenge.user_id)
       const { token } = await issueSession({
         userId: challenge.user_id,
         ip: request.ip,
@@ -466,12 +479,13 @@ export async function authRoutes(app) {
     )
 
     const { rows } = await query(
-      'SELECT password_hash, totp_secret, totp_last_step FROM users WHERE id = $1',
+      'SELECT password_hash, totp_secret, totp_enabled_at FROM users WHERE id = $1',
       [request.authUser.id],
     )
     const user = rows[0]
     if (!user) throw new HttpError(401, 'حساب پیدا نشد', { code: 'unauthorized' })
-    if (!user.totp_secret) {
+    // secret راه‌اندازی‌شده ولی فعال‌نشده عامل دوم نیست.
+    if (!user.totp_secret || !user.totp_enabled_at) {
       throw new HttpError(409, 'ابتدا ورود دومرحله‌ای را فعال کنید', { code: 'setup_required' })
     }
 
@@ -480,15 +494,13 @@ export async function authRoutes(app) {
       throw new HttpError(401, 'رمز عبور درست نیست', { code: 'invalid_credentials' })
     }
 
-    const step = verifyTotp(user.totp_secret, request.authUser.email, data.code)
-    if (step === null) {
-      const { rowCount } = await query(
-        `UPDATE user_recovery_codes SET used_at = now()
-          WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL`,
-        [request.authUser.id, hashRecoveryCode(data.code)],
-      )
-      if (!rowCount) throw new HttpError(401, 'کد تأیید نادرست است', { code: 'invalid_code' })
-    }
+    const validCode = await consumeSecondFactor({
+      userId: request.authUser.id,
+      secret: user.totp_secret,
+      email: request.authUser.email,
+      code: data.code,
+    })
+    if (!validCode) throw new HttpError(401, 'کد تأیید نادرست است', { code: 'invalid_code' })
 
     const { rowCount } = await query(
       `UPDATE user_sessions
@@ -575,15 +587,13 @@ export async function authRoutes(app) {
       throw new HttpError(409, 'ابتدا ورود دومرحله‌ای را فعال کنید', { code: 'setup_required' })
     }
 
-    const step = verifyTotp(user.totp_secret, request.authUser.email, data.code)
-    if (step === null) {
-      const { rowCount } = await query(
-        `UPDATE user_recovery_codes SET used_at = now()
-          WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL`,
-        [request.authUser.id, hashRecoveryCode(data.code)],
-      )
-      if (!rowCount) throw new HttpError(401, 'کد تأیید نادرست است', { code: 'invalid_code' })
-    }
+    const validCode = await consumeSecondFactor({
+      userId: request.authUser.id,
+      secret: user.totp_secret,
+      email: request.authUser.email,
+      code: data.code,
+    })
+    if (!validCode) throw new HttpError(401, 'کد تأیید نادرست است', { code: 'invalid_code' })
 
     await query(
       `UPDATE users SET totp_secret = NULL, totp_enabled_at = NULL, totp_last_step = NULL, updated_at = now() WHERE id = $1`,
