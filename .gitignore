@@ -1,0 +1,43 @@
+# Dependencies
+node_modules/
+
+# Environment variables (keep .env.example)
+.env
+.env.*
+!.env.example
+*.local
+
+# Logs
+logs/
+*.log
+
+# Coverage & test artifacts
+coverage/
+.nyc_output/
+.pgtest/
+
+# Uploaded ad/media files (keep folder structure via .gitkeep)
+uploads/*
+!uploads/.gitkeep
+
+# Database backups & dumps
+backups/
+*.dump
+*.dump.enc
+*.tar.gz
+*.sha256
+
+# Private keys & certificates
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+
+# Editor & OS files
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db

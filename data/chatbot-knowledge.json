@@ -1,0 +1,561 @@
+{
+  "version": 1,
+  "updatedAt": "2026-11-20",
+  "defaults": {
+    "greeting": {
+      "fa": "سلام! من ربات هوش مصنوعی هموطن هستم و همین حالا آنلاینم. دربارهٔ بخش‌های سایت بپرس: خبر، کاریابی، آگهی‌های متفرقه، کسب‌وکارها و تبلیغات. به فارسی، سوئدی یا انگلیسی پاسخ می‌دهم.",
+      "sv": "Hej! Jag är Hamvatans AI-assistent och är online nu. Fråga om sajtens delar: nyheter, jobb, annonser, företag och annonsering. Jag svarar på persiska, svenska eller engelska.",
+      "en": "Hi! I'm Hamvatan's AI assistant, and I'm online now. Ask about the site: news, jobs, classifieds, businesses and advertising. I answer in Persian, Swedish or English."
+    },
+    "fallback": {
+      "fa": "این سؤال به سایت مربوط نیست یا پاسخش در دانش من نیست. من فقط دربارهٔ بخش‌های هموطن جواب می‌دهم: خبر، کاریابی، آگهی‌های متفرقه، کسب‌وکارها و تبلیغات.",
+      "sv": "Frågan handlar inte om sajten, eller så finns svaret inte i min kunskap. Jag svarar bara om Hamvatans delar: nyheter, jobb, annonser, företag och annonsering.",
+      "en": "That question is not about this site, or the answer isn't in my knowledge. I only answer about Hamvatan's sections: news, jobs, classifieds, businesses and advertising."
+    },
+    "refused": {
+      "fa": "دربارهٔ موضوع‌های شخصی یا خارج از سایت پاسخ نمی‌دهم. اگر سؤالی دربارهٔ بخش‌های سایت داری، بپرس.",
+      "sv": "Jag svarar inte på personliga frågor eller frågor utanför sajten. Fråga gärna om sajtens delar i stället.",
+      "en": "I don't answer personal questions or questions unrelated to this site. Ask me about the site's sections instead."
+    },
+    "privacy": {
+      "fa": "لطفاً اطلاعات شخصی یا حساس (ایمیل شخصی، شماره تماس، شماره کارت یا رمز) در چت نفرست. من فقط به سؤال‌های مربوط به سایت جواب می‌دهم.",
+      "sv": "Skicka inte personliga eller känsliga uppgifter (privat mejl, telefonnummer, kortnummer eller lösenord) i chatten. Jag svarar bara på frågor om sajten.",
+      "en": "Please don't send personal or sensitive details (private email, phone number, card number or password) in this chat. I only answer questions about the site."
+    },
+    "suggestions": ["news", "jobs", "advertising"]
+  },
+  "entries": [
+    {
+      "id": "about",
+      "keywords": [
+        "هموطن",
+        "هم وطن",
+        "این سایت",
+        "درباره سایت",
+        "سایت چیست",
+        "چه سایتی",
+        "hamvatan",
+        "tillsammans",
+        "vad är det här",
+        "om sajten",
+        "about this site",
+        "what is this site",
+        "who are you",
+        "تو کی هستی"
+      ],
+      "answers": {
+        "fa": "هموطن (Hamvatan.se) یک پلتفرم فارسی‌زبان برای ایرانیان ساکن سوئد است: خبرهای سوئد به فارسی، آگهی‌های کاری، آگهی‌های متفرقه (خانه، وسایل، خدمات) و دایرکتوری کسب‌وکارهای ایرانی. هدفش این است که خبر و فرصت در یک جا جمع شود.",
+        "sv": "Hamvatan.se är en persiskspråkig plattform för iranier i Sverige: nyheter från Sverige på persiska, jobbannonser, köp- och säljannonser (bostad, saker, tjänster) och en katalog över iranska företag. Nyheter och möjligheter på ett ställe.",
+        "en": "Hamvatan.se is a Persian-language platform for Iranians living in Sweden: Swedish news in Persian, job ads, classifieds (housing, items, services) and a directory of Iranian businesses. News and opportunities in one place."
+      },
+      "links": [{ "to": "/", "labels": { "fa": "صفحه اصلی", "sv": "Startsida", "en": "Home" } }],
+      "chip": { "fa": "هموطن چه سایتی است؟", "sv": "Vad är Hamvatan.se?", "en": "What is Hamvatan.se?" }
+    },
+    {
+      "id": "news",
+      "keywords": [
+        "اخبار",
+        "خبر",
+        "نیوز",
+        "بخش خبر",
+        "اخبار سوئد",
+        "nyheter",
+        "nyhet",
+        "nyhetsdel",
+        "nyhetskategorier",
+        "kategorier",
+        "news",
+        "headlines",
+        "articles"
+      ],
+      "answers": {
+        "fa": "بخش «اخبار سوئد» خبرهای روز را به فارسی پوشش می‌دهد. دسته‌ها: مهاجرت و اقامت، قوانین و مقررات، اقتصاد و بازار کار، جامعه و رویدادها و راهنمای زندگی در سوئد. هر خبر خلاصه یا بازنویسی فارسی با ذکر منبع است.",
+        "sv": "Nyhetsdelen täcker nyheter från Sverige på persiska. Kategorierna är migration och uppehållstillstånd, regler och lagar, ekonomi och arbetsmarknad, samhälle och evenemang samt guiden för livet i Sverige. Varje nyhet är en persisk sammanfattning med källhänvisning.",
+        "en": "The Sweden news section covers daily news in Persian. Categories: migration and residence, rules and regulations, economy and labour market, society and events, and guides to life in Sweden. Each story is a Persian summary with its source."
+      },
+      "links": [{ "to": "/news", "labels": { "fa": "بخش اخبار", "sv": "Nyheter", "en": "News" } }],
+      "chip": { "fa": "بخش اخبار چه دسته‌هایی دارد؟", "sv": "Vilka nyhetskategorier finns?", "en": "Which news categories are there?" }
+    },
+    {
+      "id": "latest-news",
+      "live": "news",
+      "keywords": [
+        "آخرین خبر",
+        "آخرین اخبار",
+        "جدیدترین خبر",
+        "خبر امروز",
+        "خبر جدید",
+        "senaste nytt",
+        "senaste nyheterna",
+        "nya nyheter",
+        "latest news",
+        "newest news",
+        "today news"
+      ],
+      "answers": {
+        "fa": "آخرین خبرهای منتشرشده روی سایت این‌ها هستند:",
+        "sv": "De senaste nyheterna som publicerats på sajten är:",
+        "en": "The latest stories published on the site are:"
+      },
+      "links": [{ "to": "/news", "labels": { "fa": "همه اخبار", "sv": "Alla nyheter", "en": "All news" } }],
+      "chip": { "fa": "آخرین خبرها چیست؟", "sv": "Vilka är de senaste nyheterna?", "en": "What's the latest news?" }
+    },
+    {
+      "id": "jobs",
+      "live": "counts",
+      "keywords": [
+        "کاریابی",
+        "آگهی کاری",
+        "آگهی‌های کاری",
+        "شغل",
+        "کار پیدا",
+        "موقعیت شغلی",
+        "استخدام",
+        "jobb",
+        "jobbannons",
+        "jobbannonser",
+        "lediga jobb",
+        "arbete",
+        "jobb del",
+        "jobs",
+        "job ads",
+        "vacancies",
+        "employment"
+      ],
+      "answers": {
+        "fa": "در بخش کاریابی آگهی‌های کاری را می‌بینی و می‌توانی با دسته فیلتر کنی: IT و برنامه‌نویسی، فروش و بازاریابی، رستوران و کافه، ساختمان و تعمیرات، حمل‌ونقل، حسابداری و مالی، بهداشت و مراقبت، آموزش و اداری. هر آگهی جزئیات، حقوق (اگر اعلام شده) و راه درخواست دارد.",
+        "sv": "Under Jobb ser du lediga jobb och kan filtrera på kategori: IT, försäljning, restaurang, bygg, transport, ekonomi, vård, utbildning och kontor. Varje annons visar detaljer, lön om den är angiven, och hur du ansöker.",
+        "en": "In the Jobs section you can browse job ads and filter by category: IT, sales, restaurant, construction, transport, finance, healthcare, education and office. Each ad shows details, salary when given, and how to apply."
+      },
+      "links": [{ "to": "/jobs", "labels": { "fa": "آگهی‌های کاری", "sv": "Jobb", "en": "Jobs" } }],
+      "chip": { "fa": "چه آگهی‌های کاری هست؟", "sv": "Vilka jobb finns?", "en": "What jobs are available?" }
+    },
+    {
+      "id": "post-job",
+      "keywords": [
+        "ثبت آگهی کاری",
+        "درخواست ثبت آگهی",
+        "آگهی بگذارم",
+        "آگهی ثبت کنم",
+        "کارفرما هستم",
+        "نیرو می‌خواهم",
+        "lägga upp jobb",
+        "lägga upp jobbannons",
+        "lägger upp jobbannons",
+        "lägger upp en jobbannons",
+        "publicera jobb",
+        "annonsera jobb",
+        "post a job",
+        "submit a job",
+        "publish a job"
+      ],
+      "answers": {
+        "fa": "برای ثبت آگهی کاری، در صفحه کاریابی دکمه «درخواست ثبت آگهی» را بزن. فرم عنوان، نام کارفرما، دسته، شهر، نوع همکاری، ایمیل تماس، نشانی درخواست (اختیاری)، حقوق (اختیاری) و شرح موقعیت را می‌گیرد. نیازی به حساب کاربری نیست. آگهی اول «در انتظار بررسی» است و بعد از تأیید تیم منتشر می‌شود؛ با کد پیگیری وضعیتش را می‌بینی.",
+        "sv": "För att lägga upp en jobbannons: gå till Jobb och klicka på ”Begär annons”. Formuläret frågar efter titel, arbetsgivare, kategori, ort, anställningsform, kontaktmejl, ansökningslänk (valfritt), lön (valfritt) och beskrivning. Du behöver inget konto. Annonsen granskas först och publiceras efter godkännande; du följer den med din spårningskod.",
+        "en": "To post a job ad, open the Jobs page and click “Request an ad”. The form asks for the title, employer, category, city, employment type, contact email, application link (optional), salary (optional) and description. No account is needed. The ad waits for review and is published after approval; you track it with your reference code."
+      },
+      "links": [{ "to": "/jobs", "labels": { "fa": "ثبت آگهی کاری", "sv": "Lägg upp jobb", "en": "Post a job" } }],
+      "chip": { "fa": "چطور آگهی کاری ثبت کنم؟", "sv": "Hur lägger jag upp en jobbannons?", "en": "How do I post a job ad?" }
+    },
+    {
+      "id": "apply-job",
+      "keywords": [
+        "درخواست کار",
+        "ارسال رزومه",
+        "رزومه",
+        "اپلای",
+        "برای کار اقدام",
+        "درخواست بدهم",
+        "ansöka jobb",
+        "skicka cv",
+        "cv",
+        "apply for a job",
+        "send my resume",
+        "resume"
+      ],
+      "answers": {
+        "fa": "درخواست کار از راه لینک یا ایمیل کارفرما انجام می‌شود که در صفحه همان آگهی آمده است. سایت رزومه یا درخواست را برای کارفرما نمی‌فرستد و واسطه نیست.",
+        "sv": "Du ansöker via arbetsgivarens länk eller mejl som står på annonsens sida. Sajten skickar inte ansökningar eller CV:n åt dig och är ingen mellanhand.",
+        "en": "Applications go through the employer's link or email shown on the job page. The site does not send applications or CVs for you and is not an intermediary."
+      },
+      "links": [{ "to": "/jobs", "labels": { "fa": "آگهی‌های کاری", "sv": "Jobb", "en": "Jobs" } }],
+      "chip": { "fa": "چطور برای یک آگهی کاری درخواست بدهم؟", "sv": "Hur ansöker jag till ett jobb?", "en": "How do I apply for a job?" }
+    },
+    {
+      "id": "classifieds",
+      "live": "counts",
+      "keywords": [
+        "متفرقه",
+        "آگهی متفرقه",
+        "آگهی‌های متفرقه",
+        "نیازمندی",
+        "خرید و فروش",
+        "اجاره خانه",
+        "classifieds",
+        "annonser",
+        "köp och sälj",
+        "bostad annons",
+        "second hand"
+      ],
+      "answers": {
+        "fa": "بخش آگهی‌های متفرقه برای خانه، وسایل، خدمات و نیازهای روزمره جامعه ایرانی است. دسته‌ها: مسکن، خرید و فروش، خدمات، آموزش و کلاس، رویداد و دورهمی، گم‌شده/پیداشده و سایر. هر آگهی باید دسته داشته باشد و با کلیک روی دسته‌ها فیلتر می‌شود.",
+        "sv": "Annonsdelen är för bostad, prylar, tjänster och vardagsbehov i det iranska samhället. Kategorierna är bostad, köp och sälj, tjänster, kurser, evenemang samt borttappat/hittat. Varje annons måste ha en kategori och du filtrerar genom att klicka på kategorierna.",
+        "en": "The classifieds section covers housing, items, services and everyday needs in the Iranian community. Categories: housing, buy and sell, services, classes, events, lost and found, and other. Every ad must have a category, and you filter by clicking the category chips."
+      },
+      "links": [{ "to": "/classifieds", "labels": { "fa": "آگهی‌های متفرقه", "sv": "Annonser", "en": "Classifieds" } }],
+      "chip": { "fa": "آگهی‌های متفرقه چه دسته‌هایی دارند؟", "sv": "Vilka annonskategorier finns?", "en": "Which classified categories are there?" }
+    },
+    {
+      "id": "post-classified",
+      "keywords": [
+        "ثبت آگهی متفرقه",
+        "آگهی بزارم",
+        "آگهی متفرقه بگذارم",
+        "آگهی بگذارم",
+        "خانه اجاره بدهم",
+        "وسایل بفروشم",
+        "lägga upp annons",
+        "lägger upp annons",
+        "lägger upp en annons",
+        "skapa annons",
+        "sälja saker",
+        "post a classified",
+        "create an ad",
+        "sell something"
+      ],
+      "answers": {
+        "fa": "برای ثبت آگهی متفرقه، در صفحه «آگهی‌ها» دکمه «درخواست ثبت آگهی» را بزن. فرم عنوان، دسته (اجباری)، شهر، قیمت (اختیاری)، تصویر و توضیح و راه تماس را می‌گیرد. نیازی به حساب کاربری نیست و آگهی بعد از تأیید تیم منتشر می‌شود؛ کد پیگیری برای دیدن وضعیت به تو داده می‌شود.",
+        "sv": "För att lägga upp en annons: gå till Annonser och klicka på ”Begär annons”. Formuläret frågar efter titel, kategori (obligatorisk), ort, pris (valfritt), bild, beskrivning och kontaktväg. Du behöver inget konto, och annonsen publiceras efter granskning. Du får en spårningskod för att se status.",
+        "en": "To post a classified, open the Classifieds page and click “Request an ad”. The form asks for a title, category (required), city, price (optional), image, description and contact details. No account is needed, and the ad is published after review. You get a reference code to check its status."
+      },
+      "links": [{ "to": "/classifieds", "labels": { "fa": "ثبت آگهی متفرقه", "sv": "Lägg upp annons", "en": "Post a classified" } }],
+      "chip": { "fa": "چطور آگهی متفرقه ثبت کنم؟", "sv": "Hur lägger jag upp en annons?", "en": "How do I post a classified ad?" }
+    },
+    {
+      "id": "businesses",
+      "live": "counts",
+      "keywords": [
+        "کسب و کار",
+        "کسب‌وکار",
+        "دایرکتوری",
+        "شرکت",
+        "فروشگاه",
+        "معرفی کسب و کار",
+        "företag",
+        "företagskatalog",
+        "business",
+        "businesses",
+        "directory",
+        "company"
+      ],
+      "answers": {
+        "fa": "بخش «کسب‌وکارها» دایرکتوری کسب‌وکارهای ایرانی در سوئد است. هر پروفایل توضیح، دسته، شهر، راه تماس و لینک وب‌سایت کسب‌وکار را دارد و می‌توانی با دسته فیلتر کنی.",
+        "sv": "Företagsdelen är en katalog över iranska företag i Sverige. Varje profil har beskrivning, kategori, ort, kontaktuppgifter och länk till företagets webbplats. Du kan filtrera på kategori.",
+        "en": "The Businesses section is a directory of Iranian businesses in Sweden. Each profile has a description, category, city, contact details and a link to the business website, and you can filter by category."
+      },
+      "links": [{ "to": "/businesses", "labels": { "fa": "کسب‌وکارها", "sv": "Företag", "en": "Businesses" } }],
+      "chip": { "fa": "کسب‌وکارها را چطور ببینم؟", "sv": "Hur ser jag företagen?", "en": "How do I browse businesses?" }
+    },
+    {
+      "id": "advertising",
+      "keywords": [
+        "تبلیغ",
+        "تبلیغات",
+        "آگهی تبلیغاتی",
+        "بنر تبلیغ",
+        "reklam",
+        "annonsera",
+        "reklam",
+        "advertise",
+        "advertising",
+        "ad placement",
+        "banner"
+      ],
+      "answers": {
+        "fa": "برای تبلیغ در هموطن، فرم صفحه «درخواست تبلیغات» را پر کن: نام شرکت، نام و راه تماس (تلفن یا ایمیل) و پیام. تیم تبلیغات بعد از تماس، جایگاه و قالب را با تو هماهنگ می‌کند. درخواست در پنل مدیریت ثبت می‌شود و هیچ تبلیغی بدون تأیید منتشر نمی‌شود. قالب‌ها بسته به جایگاه، بنر تصویری، کارت محتوای اسپانسری یا لینک متنی هستند.",
+        "sv": "För att annonsera på Hamvatan fyller du i formuläret på sidan Annonsera: företagsnamn, kontaktperson och telefon eller mejl samt ett meddelande. Teamet kontaktar dig och bestämmer placering och format. Förfrågan registreras i adminpanelen och inget publiceras utan godkännande. Format beroende på placering: bannerbild, sponsrat innehållskort eller textlänk.",
+        "en": "To advertise on Hamvatan, fill in the form on the Advertise page: company name, contact name and phone or email, plus a message. The advertising team contacts you to agree the placement and format. The request is recorded in the admin panel, and nothing is published without approval. Formats depend on the placement: image banner, sponsored content card or text link."
+      },
+      "links": [{ "to": "/advertise", "labels": { "fa": "درخواست تبلیغات", "sv": "Annonsera", "en": "Advertise" } }],
+      "chip": { "fa": "چطور در سایت تبلیغ کنم؟", "sv": "Hur annonserar jag på sajten?", "en": "How do I advertise on the site?" }
+    },
+    {
+      "id": "ad-price",
+      "keywords": [
+        "قیمت تبلیغ",
+        "هزینه تبلیغ",
+        "تعرفه تبلیغ",
+        "قیمت آگهی",
+        "چند هزینه",
+        "pris annons",
+        "kostnad annons",
+        "prislista",
+        "ad price",
+        "cost of advertising",
+        "pricing",
+        "price list"
+      ],
+      "answers": {
+        "fa": "قیمت جایگاه‌های تبلیغاتی روی سایت منتشر نشده و به جایگاه، مدت نمایش و قالب بستگی دارد. فرم «درخواست تبلیغات» را بفرست تا تیم بعد از بررسی، پیشنهاد و هزینه را با تو هماهنگ کند.",
+        "sv": "Priserna för annonsplatser publiceras inte på sajten; de beror på placering, period och format. Skicka en förfrågan via Annonsera så återkommer teamet med förslag och kostnad.",
+        "en": "Ad placement prices are not published on the site; they depend on placement, duration and format. Send a request via Advertise and the team will come back with a proposal and cost."
+      },
+      "links": [{ "to": "/advertise", "labels": { "fa": "درخواست تبلیغات", "sv": "Annonsera", "en": "Advertise" } }],
+      "chip": { "fa": "قیمت تبلیغ چقدر است؟", "sv": "Vad kostar en annons?", "en": "How much does advertising cost?" }
+    },
+    {
+      "id": "ad-formats",
+      "keywords": [
+        "قالب تبلیغ",
+        "اندازه بنر",
+        "ابعاد بنر",
+        "تصویر تبلیغ",
+        "بنر تصویری",
+        "format annons",
+        "bannerstorlek",
+        "annonsbild",
+        "ad format",
+        "banner size",
+        "ad image"
+      ],
+      "answers": {
+        "fa": "قالب‌های تبلیغ در سایت: بنر تصویری، کارت محتوای اسپانسری (هم‌شکل کارت‌های سایت با برچسب «تبلیغ») و لینک متنی. برای بنر، تصویر PNG، JPEG یا WebP تا ۲ مگابایت بفرست؛ ابعاد و جایگاه دقیق را تیم هنگام تأیید با هماهنگی تو تعیین می‌کند.",
+        "sv": "Annonsformaten är bannerbild, sponsrat innehållskort (som sajtens kort men märkt ”Annons”) och textlänk. För banner: skicka PNG, JPEG eller WebP upp till 2 MB. Exakt storlek och placering bestäms med teamet vid godkännandet.",
+        "en": "Ad formats are image banner, sponsored content card (styled like site cards but labelled “Ad”) and text link. For a banner, send PNG, JPEG or WebP up to 2 MB. The exact size and placement are agreed with the team at approval."
+      },
+      "links": [{ "to": "/advertise", "labels": { "fa": "درخواست تبلیغات", "sv": "Annonsera", "en": "Advertise" } }],
+      "chip": { "fa": "چه قالب‌ها و اندازه‌ای برای تبلیغ هست؟", "sv": "Vilka format och storlekar finns?", "en": "Which ad formats and sizes are available?" }
+    },
+    {
+      "id": "ad-status",
+      "keywords": [
+        "پیگیری درخواست تبلیغ",
+        "وضعیت درخواست",
+        "کد پیگیری",
+        "پیگیری آگهی",
+        "spåra annons",
+        "status annons",
+        "track my ad",
+        "ad status",
+        "reference code"
+      ],
+      "answers": {
+        "fa": "بعد از ثبت درخواست تبلیغ، یک کد پیگیری و لینک صفحه وضعیت به تو داده می‌شود؛ از همان‌جا می‌بینی درخواست در انتظار بررسی است یا بررسی شده. برای آگهی کاری و متفرقه هم بعد از ثبت، لینک پیگیری با کد اختصاصی نمایش داده می‌شود.",
+        "sv": "När du skickar en annonsförfrågan får du en spårningskod och en länk till statussidan. Där ser du om förfrågan väntar på granskning eller har behandlats. Även jobb- och annonsannonser visar en spårningslänk med egen kod efter inskickandet.",
+        "en": "After submitting an ad request you get a reference code and a link to the status page, where you can see whether it is awaiting review or has been handled. Job and classified submissions also show a tracking link with their own code after submitting."
+      },
+      "links": [{ "to": "/advertise", "labels": { "fa": "درخواست تبلیغات", "sv": "Annonsera", "en": "Advertise" } }],
+      "chip": { "fa": "وضعیت درخواستم را چطور پیگیری کنم؟", "sv": "Hur följer jag min förfrågan?", "en": "How do I track my request?" }
+    },
+    {
+      "id": "language",
+      "keywords": [
+        "زبان سایت",
+        "فارسی",
+        "سوئدی",
+        "انگلیسی",
+        "ترجمه سایت",
+        "språk",
+        "persiska",
+        "svenska",
+        "engelska",
+        "language",
+        "persian",
+        "swedish",
+        "english"
+      ],
+      "answers": {
+        "fa": "محتوای سایت فارسی است. همین چت فارسی، سوئدی و انگلیسی را می‌فهمد و به زبان خودت جواب می‌دهد؛ نسخهٔ کامل سوئدی یا انگلیسی سایت هنوز وجود ندارد.",
+        "sv": "Sajtens innehåll är på persiska. Chatten förstår persiska, svenska och engelska och svarar på ditt språk. Det finns ännu ingen fullständig svensk eller engelsk version av sajten.",
+        "en": "The site content is in Persian. This chat understands Persian, Swedish and English and replies in your language. There is no full Swedish or English version of the site yet."
+      },
+      "links": [],
+      "chip": { "fa": "سایت چه زبانی است؟", "sv": "Vilket språk har sajten?", "en": "What language is the site in?" }
+    },
+    {
+      "id": "account",
+      "keywords": [
+        "حساب کاربری",
+        "ثبت نام",
+        "ورود",
+        "لاگین",
+        "konto",
+        "registrera",
+        "logga in",
+        "account",
+        "sign up",
+        "log in",
+        "login"
+      ],
+      "answers": {
+        "fa": "برای خواندن سایت یا ثبت آگهی کاری و متفرقه نیازی به حساب کاربری نیست. فرم‌های ثبت آگهی عمومی‌اند و فقط اطلاعات لازم برای همان آگهی را می‌گیرند.",
+        "sv": "Du behöver inget konto för att läsa sajten eller lägga upp jobb- och köp- och säljannonser. Formulären är öppna och frågar bara efter det som behövs för annonsen.",
+        "en": "You don't need an account to read the site or to post job and classified ads. The submission forms are public and only ask for what the ad needs."
+      },
+      "links": [],
+      "chip": { "fa": "برای ثبت آگهی حساب کاربری لازم است؟", "sv": "Behöver jag ett konto?", "en": "Do I need an account?" }
+    },
+    {
+      "id": "cities",
+      "keywords": [
+        "شهرها",
+        "شهر",
+        "استکهلم",
+        "گوتنبرگ",
+        "مالمو",
+        "اوپسالا",
+        "städer",
+        "stockholm",
+        "göteborg",
+        "malmö",
+        "uppsala",
+        "cities",
+        "city",
+        "stockholm"
+      ],
+      "answers": {
+        "fa": "شهرهای فهرست‌شده در سایت: استکهلم، گوتنبرگ، مالمو، اوپسالا، وستروس، اوره‌برو، لینشوپینگ، هلسینگبورگ، یونشوپینگ و نورکوپینگ. در فرم آگهی می‌توانی شهر را انتخاب کنی یا «کل سوئد» بگذاری.",
+        "sv": "Orter som listas: Stockholm, Göteborg, Malmö, Uppsala, Västerås, Örebro, Linköping, Helsingborg, Jönköping och Norrköping. I annonsformuläret väljer du ort eller ”hela Sverige”.",
+        "en": "Cities listed on the site: Stockholm, Gothenburg, Malmö, Uppsala, Västerås, Örebro, Linköping, Helsingborg, Jönköping and Norrköping. In the ad form you can pick a city or choose “all of Sweden”."
+      },
+      "links": [],
+      "chip": { "fa": "کدام شهرها پشتیبانی می‌شوند؟", "sv": "Vilka orter finns?", "en": "Which cities are supported?" }
+    },
+    {
+      "id": "privacy",
+      "keywords": [
+        "حریم خصوصی",
+        "امنیت",
+        "داده من",
+        "ذخیره",
+        "کوکی",
+        "personuppgifter",
+        "integritet",
+        "sparas",
+        "säkerhet",
+        "privacy",
+        "data",
+        "stored",
+        "security"
+      ],
+      "answers": {
+        "fa": "این چت روی همان سرور سایت و بدون سرویس بیرونی اجرا می‌شود و پیام‌های گفتگو ذخیره نمی‌شوند. با این حال رمز، شماره کارت، شماره شناسایی یا اطلاعات شخصی حساس نفرست؛ برای اطلاعات تماس از فرم‌های رسمی سایت استفاده کن.",
+        "sv": "Chatten körs på sajtens egen server utan externa tjänster och dina meddelanden sparas inte. Skicka ändå aldrig lösenord, kortnummer, personnummer eller andra känsliga uppgifter; använd sajtens formulär för kontaktuppgifter.",
+        "en": "This chat runs on the site's own server with no external service, and your messages are not stored. Still, never send passwords, card numbers, personal identity numbers or other sensitive details; use the site's forms for contact information."
+      },
+      "links": [],
+      "chip": { "fa": "آیا گفتگو ذخیره می‌شود؟", "sv": "Sparas chatten?", "en": "Is this chat stored?" }
+    },
+    {
+      "id": "contact",
+      "keywords": [
+        "تماس",
+        "پشتیبانی",
+        "ایمیل سایت",
+        "شماره تماس",
+        "kontakt",
+        "support",
+        "contact",
+        "email",
+        "phone"
+      ],
+      "answers": {
+        "fa": "سایت صفحهٔ تماس جداگانه ندارد. برای تبلیغات از فرم «درخواست تبلیغات» استفاده کن؛ برای هر آگهی کاری یا متفرقه، راه تماس در صفحهٔ جزئیات همان آگهی آمده است و برای کسب‌وکارها در پروفایلشان.",
+        "sv": "Sajten har ingen separat kontaktsida. För annonsering använder du formuläret på Annonsera. För varje jobb- eller köp- och säljannons finns kontaktvägen på annonsens egen sida, och för företag i deras profil.",
+        "en": "The site has no separate contact page. For advertising, use the form on the Advertise page. Each job or classified ad shows its contact route on its detail page, and businesses show theirs in their profile."
+      },
+      "links": [{ "to": "/advertise", "labels": { "fa": "درخواست تبلیغات", "sv": "Annonsera", "en": "Advertise" } }],
+      "chip": { "fa": "چطور با سایت تماس بگیرم؟", "sv": "Hur kontaktar jag sajten?", "en": "How do I contact the site?" }
+    },
+    {
+      "id": "mobile-app",
+      "keywords": [
+        "اپلیکیشن",
+        "اپ",
+        "اپلیکیشن موبایل",
+        "app",
+        "mobilapp",
+        "app store",
+        "android",
+        "ios"
+      ],
+      "answers": {
+        "fa": "هموطن اپلیکیشن موبایل ندارد؛ سایت در مرورگر موبایل هم کار می‌کند و چیدمانش برای صفحهٔ کوچک تنظیم شده است.",
+        "sv": "Hamvatan har ingen mobilapp. Sajten fungerar i mobilens webbläsare och layouten är anpassad för små skärmar.",
+        "en": "Hamvatan has no mobile app. The site works in a mobile browser and its layout adapts to small screens."
+      },
+      "links": [],
+      "chip": { "fa": "اپلیکیشن دارید؟", "sv": "Har ni en app?", "en": "Do you have an app?" }
+    },
+    {
+      "id": "unavailable",
+      "keywords": [
+        "پرداخت",
+        "اشتراک",
+        "خبرنامه",
+        "عضویت ویژه",
+        "betala",
+        "prenumeration",
+        "nyhetsbrev",
+        "payment",
+        "subscription",
+        "newsletter",
+        "premium"
+      ],
+      "answers": {
+        "fa": "سایت پرداخت آنلاین، اشتراک و خبرنامه ندارد. خواندن خبر و آگهی‌ها رایگان است و هزینه‌ای برای بازدیدکننده وجود ندارد.",
+        "sv": "Sajten har ingen onlinebetalning, inga prenumerationer och inget nyhetsbrev. Att läsa nyheter och annonser är gratis för besökare.",
+        "en": "The site has no online payment, subscriptions or newsletter. Reading news and ads is free for visitors."
+      },
+      "links": [],
+      "chip": { "fa": "پرداخت آنلاین یا اشتراک دارید؟", "sv": "Finns betalning eller prenumeration?", "en": "Is there payment or a subscription?" }
+    },
+    {
+      "id": "thanks",
+      "keywords": [
+        "ممنون",
+        "مرسی",
+        "سپاس",
+        "دستت درد نکنه",
+        "tack",
+        "tack så mycket",
+        "thanks",
+        "thank you",
+        "cheers"
+      ],
+      "answers": {
+        "fa": "خواهش می‌کنم! اگر سؤال دیگری دربارهٔ بخش‌های سایت داری، همین‌جا بپرس.",
+        "sv": "Varsågod! Om du har fler frågor om sajten är det bara att fråga här.",
+        "en": "You're welcome! If you have more questions about the site, just ask here."
+      },
+      "links": [],
+      "chip": { "fa": "ممنون", "sv": "Tack", "en": "Thanks" }
+    },
+    {
+      "id": "help",
+      "keywords": [
+        "کمک",
+        "چه کار می‌کنی",
+        "چه سوالی",
+        "چه چیز",
+        "جواب بدهی",
+        "پاسخ بدهی",
+        "what can you answer",
+        "vad kan du svara",
+        "راهنما",
+        "hjälp",
+        "vad kan du",
+        "help",
+        "what can you do",
+        "guide"
+      ],
+      "answers": {
+        "fa": "می‌توانم دربارهٔ این موضوع‌ها توضیح بدهم: بخش اخبار و دسته‌هایش، کاریابی و ثبت آگهی کاری، آگهی‌های متفرقه و ثبت آن‌ها، کسب‌وکارها، جایگاه‌ها و روند تبلیغات، زبان سایت، شهرها و حریم خصوصی همین چت. فقط کافی است سؤالت را به فارسی، سوئدی یا انگلیسی بنویسی.",
+        "sv": "Jag kan berätta om: nyhetsdelen och dess kategorier, jobb och hur man lägger upp en jobbannons, köp- och säljannonser, företagskatalogen, annonsplatser och hur annonsering går till, sajtens språk, orter och chatten integritet. Skriv bara frågan på persiska, svenska eller engelska.",
+        "en": "I can explain: the news section and its categories, jobs and posting a job ad, classifieds and posting one, the business directory, ad placements and how advertising works, the site language, cities, and this chat's privacy. Just write your question in Persian, Swedish or English."
+      },
+      "links": [],
+      "chip": { "fa": "چه چیزهایی می‌توانی جواب بدهی؟", "sv": "Vad kan du svara på?", "en": "What can you answer?" }
+    }
+  ]
+}

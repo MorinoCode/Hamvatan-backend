@@ -1,0 +1,147 @@
+import { query } from '../db/pool.js'
+import { HttpError } from '../lib/httpError.js'
+
+// داده‌ی نقشهٔ سایت (`/sitemap.xml` در سرور SSR).
+//
+// چرا endpoint جدا و نه صفحه‌بندی keyset: خزنده به فهرست *کامل* نشانی‌ها
+// نیاز دارد و هر درخواست صفحه‌بندی یک رفت‌وبرگشت اضافه است. اینجا هر بخش با
+// یک کوئری ایندکس‌شده فقط `slug` و تاریخ آخرین انتشار را می‌خواند؛ بدنهٔ کامل
+// مطلب، متن معرفی یا اطلاعات تماس اصلاً از دیتابیس نمی‌آید.
+//
+// سقف ۵۰٬۰۰۰ نشانی در استاندارد sitemap است؛ یک ردیف بیشتر می‌خوانیم تا
+// بدانیم خروجی بریده شده است یا نه (`truncated`).
+
+const MAX_URLS_PER_SECTION = 45_000 // حاشیهٔ امن زیر سقف ۵۰٬۰۰۰ فایل
+
+const SECTIONS = {
+  news: {
+    // `published_news` شرط انتشار/تاریخ را دارد.
+    // `swedish` فقط وقتی true است که ترجمهٔ سوئدی «کامل» باشد: تیتر، خلاصه و
+    // متن. نیمه‌ترجمه نسخهٔ /sv ایندکس‌شدنی ندارد، پس نقشه هم برایش نشانی دوم
+    // نمی‌سازد — همان قاعدهٔ newsLocale در فرانت‌اند و toNewsItem در سریالایزر.
+    sql: `
+      SELECT slug, published_at, cover_image_url,
+             (nullif(btrim(title_sv), '') IS NOT NULL
+              AND nullif(btrim(excerpt_sv), '') IS NOT NULL
+              AND nullif(btrim(body_sv), '') IS NOT NULL) AS swedish
+        FROM published_news
+       ORDER BY published_at DESC, id DESC
+       LIMIT $1
+    `,
+  },
+  // آرشیو موضوعی خبر (`/news/category/<slug>`): فقط دستهٔ فعالی که خبر
+  // منتشرشده دارد. دستهٔ خالی یک صفحهٔ نازک است و مثل `job-cities` در نقشه
+  // نمی‌آید؛ `lastmod` تازه‌ترین خبر همان دسته است. منبع، دیتابیس است، نه فهرست
+  // ثابت فرانت‌اند تا دستهٔ تازه منتظر دیپلوی نماند.
+  'news-categories': {
+    // `name_fa` هم می‌آید: همین بخش، تنها منبع مجاز آرشیوهای دسته در فرانت‌اند
+    // است (برچسب صفحه هم از همین‌جا می‌آید، نه از فهرست ثابت).
+    sql: `
+      SELECT c.slug, c.name_fa AS name, max(p.published_at) AS published_at
+        FROM news_categories c
+        JOIN published_news p ON p.category_id = c.id
+       WHERE c.is_active
+       GROUP BY c.slug, c.name_fa
+       ORDER BY max(p.published_at) DESC, c.slug
+       LIMIT $1
+    `,
+  },
+  jobs: {
+    // `active_job_ads` شرط فعال/در بازه بودن را دارد.
+    sql: `
+      SELECT slug, published_at
+        FROM active_job_ads
+       ORDER BY published_at DESC, id DESC
+       LIMIT $1
+    `,
+  },
+  classifieds: {
+    sql: `
+      SELECT slug, published_at
+        FROM active_classified_ads
+       ORDER BY published_at DESC, id DESC
+       LIMIT $1
+    `,
+  },
+  businesses: {
+    // businesses بدون تاریخ انتشار هم منتشر می‌شوند؛ تهی مثل -infinity انتها می‌آید.
+    sql: `
+      SELECT slug, published_at
+        FROM published_businesses
+       ORDER BY coalesce(published_at, '-infinity'::timestamptz) DESC, id DESC
+       LIMIT $1
+    `,
+  },
+  // صفحه‌های دسته×شهر فقط برای ترکیب‌هایی که واقعاً محتوا دارند ساخته می‌شوند؛
+  // slug دو بخشی با `/` جدا می‌شود و سمت origin به دو سگمنت کدگذاری می‌شود.
+  'job-cities': {
+    sql: `
+      SELECT l.slug || '/' || c.slug AS slug, max(j.published_at) AS published_at
+        FROM active_job_ads j
+        JOIN job_categories c ON c.id = j.category_id
+        JOIN locations l ON l.id = j.location_id
+       GROUP BY l.slug, c.slug
+       ORDER BY max(j.published_at) DESC, l.slug, c.slug
+       LIMIT $1
+    `,
+  },
+  'business-cities': {
+    sql: `
+      SELECT b.city_slug || '/' || b.category_slug AS slug, max(b.published_at) AS published_at
+        FROM published_businesses b
+       WHERE b.city_slug IS NOT NULL AND b.category_slug IS NOT NULL
+       GROUP BY b.city_slug, b.category_slug
+       ORDER BY max(b.published_at) DESC NULLS LAST, b.city_slug, b.category_slug
+       LIMIT $1
+    `,
+  },
+}
+
+function isoOrNull(value) {
+  // ستون‌های تاریخ این بخش timestamptz هستند؛ مقدار یا null است یا تاریخی معتبر.
+  if (!value) return null
+  return new Date(value).toISOString()
+}
+
+export async function sitemapRoutes(app) {
+  // نقشهٔ سایت با تغییر محتوا عوض می‌شود ولی لحظه‌ای نیست؛ ۱۰ دقیقه کش لبه
+  // کافی است و از هجوم خزنده‌ها به دیتابیس جلوگیری می‌کند.
+  app.addHook('onSend', async (_request, reply) => {
+    // تنها همین پلاگین برای پاسخ‌های نقشه هدر کش می‌گذارد؛ هدر قبلی‌ای وجود ندارد
+    // که بخواهیم دست‌نخورده رهایش کنیم.
+    reply.header('Cache-Control', 'public, max-age=600, stale-while-revalidate=3600')
+  })
+
+  app.get('/:kind', async (request) => {
+    const kind = String(request.params.kind)
+    const section = SECTIONS[kind]
+    if (!section) {
+      throw new HttpError(404, 'نوع نقشهٔ سایت پشتیبانی نمی‌شود', { code: 'not_found' })
+    }
+
+    const { rows } = await query(section.sql, [MAX_URLS_PER_SECTION + 1])
+    const truncated = rows.length > MAX_URLS_PER_SECTION
+    const page = truncated ? rows.slice(0, MAX_URLS_PER_SECTION) : rows
+
+    return {
+      kind,
+      count: page.length,
+      truncated,
+      items: page
+        .filter((row) => typeof row.slug === 'string' && row.slug)
+        .map((row) => ({
+          slug: row.slug,
+          lastmod: isoOrNull(row.published_at),
+          // بقیهٔ بخش‌ها این فیلدها را ندارند؛ فقط خبر ممکن است دو نسخهٔ زبانی داشته باشد.
+          ...(kind === 'news'
+            ? { swedish: row.swedish === true, image: row.cover_image_url ?? null }
+            : {}),
+          // نام نمایشی آرشیو: صفحهٔ `/news/category/<slug>` همان را در h1 و title
+          // می‌گذارد. دستهٔ بدون نام معتبر نیست و از نقشه هم بیرون می‌ماند.
+          ...(kind === 'news-categories'
+            ? { name: typeof row.name === 'string' && row.name.trim() ? row.name.trim() : null }
+            : {}),
+        })),
+    }
+  })
+}

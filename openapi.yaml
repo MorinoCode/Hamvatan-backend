@@ -1,0 +1,1994 @@
+openapi: 3.1.0
+info:
+  title: Hamvatan.se API
+  version: 1.0.0
+  description: |
+    REST API for Hamvatan.se — Swedish news, jobs, classifieds, and business directory for the Iranian community in Sweden.
+    
+    ## Authentication
+    Most endpoints require JWT authentication via HttpOnly cookies.
+    - **Access Token:** 15 minutes, sent in `Authorization: Bearer <token>` header or cookie
+    - **Refresh Token:** 30 days, HttpOnly cookie, rotated on use
+    
+    ## Rate Limiting
+    - Auth endpoints: 10 req/15min
+    - Listing create: 20 req/hour
+    - Listing read: 100 req/min
+    - Search: 30 req/min
+    - Admin: 200 req/min
+    
+    ## Error Format
+    ```json
+    {
+      "error": {
+        "code": "VALIDATION_ERROR",
+        "message": "Invalid input",
+        "details": [{ "field": "email", "message": "Invalid email format" }]
+      }
+    }
+    ```
+    
+    ## Error Codes
+    - `VALIDATION_ERROR` (400)
+    - `UNAUTHORIZED` (401)
+    - `FORBIDDEN` (403)
+    - `NOT_FOUND` (404)
+    - `CONFLICT` (409)
+    - `RATE_LIMITED` (429)
+    - `INTERNAL_ERROR` (500)
+  contact:
+    name: Hamvatan.se Team
+    email: api@hamvatan.se
+  license:
+    name: Proprietary
+    url: https://hamvatan.se/license
+
+servers:
+  - url: https://api.hamvatan.se
+    description: Production
+  - url: http://localhost:3001
+    description: Development
+
+tags:
+  - name: Authentication
+    description: User authentication and authorization
+  - name: Listings - Jobs
+    description: Job posting CRUD and search
+  - name: Listings - Classifieds
+    description: Classified ads CRUD and search
+  - name: Listings - Businesses
+    description: Business directory CRUD and search
+  - name: Listings - Management
+    description: Token-based listing management (edit, renew, close)
+  - name: Taxonomy
+    description: Categories and cities
+  - name: News
+    description: News articles and categories
+  - name: Ad Server
+    description: Ad impressions and clicks
+  - name: Admin
+    description: Administrative endpoints (requires admin/moderator role)
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    CookieAuth:
+      type: apiKey
+      in: cookie
+      name: access_token
+
+  schemas:
+    # ===== Common =====
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              enum: [VALIDATION_ERROR, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, CONFLICT, RATE_LIMITED, INTERNAL_ERROR]
+            message:
+              type: string
+            details:
+              type: array
+              items:
+                type: object
+                properties:
+                  field:
+                    type: string
+                  message:
+                    type: string
+          required: [code, message]
+      required: [error]
+
+    PaginationMeta:
+      type: object
+      properties:
+        total:
+          type: integer
+          minimum: 0
+        page:
+          type: integer
+          minimum: 1
+        perPage:
+          type: integer
+          minimum: 1
+          maximum: 100
+        totalPages:
+          type: integer
+      required: [total, page, perPage, totalPages]
+
+    # ===== Auth =====
+    SignupRequest:
+      type: object
+      required: [email, displayName, password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 255
+        displayName:
+          type: string
+          minLength: 2
+          maxLength: 100
+        password:
+          type: string
+          minLength: 10
+          pattern: '^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).+$'
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+
+    ForgotPasswordRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+
+    ResetPasswordRequest:
+      type: object
+      required: [token, password]
+      properties:
+        token:
+          type: string
+          format: uuid
+        password:
+          type: string
+          minLength: 10
+          pattern: '^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).+$'
+
+    TwoFASetupResponse:
+      type: object
+      properties:
+        secret:
+          type: string
+          description: Base32 encoded secret for QR code
+        qrCodeUrl:
+          type: string
+          format: uri
+          description: otpauth:// URI for QR code
+        backupCodes:
+          type: array
+          items:
+            type: string
+
+    TwoFAVerifyRequest:
+      type: object
+      required: [code]
+      properties:
+        code:
+          type: string
+          pattern: '^\d{6}$'
+
+    TwoFADisableRequest:
+      type: object
+      required: [password, code]
+      properties:
+        password:
+          type: string
+        code:
+          type: string
+          pattern: '^\d{6}$'
+
+    AuthResponse:
+      type: object
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        accessToken:
+          type: string
+        refreshToken:
+          type: string
+
+    User:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        displayName:
+          type: string
+        role:
+          type: string
+          enum: [user, moderator, admin]
+        emailVerified:
+          type: boolean
+        twoFaEnabled:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+
+    # ===== Listings =====
+    ListingBase:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [job, classified, business]
+        title:
+          type: string
+        description:
+          type: string
+        categorySlug:
+          type: string
+        citySlug:
+          type: string
+          nullable: true
+        contactName:
+          type: string
+          nullable: true
+        contactEmail:
+          type: string
+          format: email
+          nullable: true
+        contactPhone:
+          type: string
+          nullable: true
+        images:
+          type: array
+          items:
+            type: string
+        status:
+          type: string
+          enum: [pending, approved, rejected, closed, expired, removed]
+        viewCount:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+
+    JobListing:
+      allOf:
+        - $ref: '#/components/schemas/ListingBase'
+        - type: object
+          properties:
+            type:
+              type: string
+              enum: [job]
+            companyName:
+              type: string
+            employmentType:
+              type: string
+              enum: [full-time, part-time, contract, internship, remote]
+            applyUrl:
+              type: string
+              format: uri
+              nullable: true
+            salaryMin:
+              type: integer
+              nullable: true
+              description: Monthly salary in öre (SEK * 100)
+            salaryMax:
+              type: integer
+              nullable: true
+              description: Monthly salary in öre (SEK * 100)
+            approvedAt:
+              type: string
+              format: date-time
+              nullable: true
+
+    ClassifiedListing:
+      allOf:
+        - $ref: '#/components/schemas/ListingBase'
+        - type: object
+          properties:
+            type:
+              type: string
+              enum: [classified]
+            priceType:
+              type: string
+              enum: [fixed, negotiable, free, monthly]
+            priceAmount:
+              type: integer
+              nullable: true
+              description: Price in öre (SEK * 100)
+            trackingToken:
+              type: string
+              format: uuid
+            renewedAt:
+              type: string
+              format: date-time
+              nullable: true
+            closedAt:
+              type: string
+              format: date-time
+              nullable: true
+
+    BusinessListing:
+      allOf:
+        - $ref: '#/components/schemas/ListingBase'
+        - type: object
+          properties:
+            type:
+              type: string
+              enum: [business]
+            address:
+              type: string
+              nullable: true
+            website:
+              type: string
+              format: uri
+              nullable: true
+            approvedAt:
+              type: string
+              format: date-time
+              nullable: true
+
+    ListingResponse:
+      oneOf:
+        - $ref: '#/components/schemas/JobListing'
+        - $ref: '#/components/schemas/ClassifiedListing'
+        - $ref: '#/components/schemas/BusinessListing'
+
+    ListingListResponse:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ListingResponse'
+        meta:
+          $ref: '#/components/schemas/PaginationMeta'
+
+    # ===== Listing Requests =====
+    JobCreateRequest:
+      type: object
+      required: [title, description, categorySlug, companyName, employmentType, contactEmail]
+      properties:
+        title:
+          type: string
+          minLength: 5
+          maxLength: 200
+        description:
+          type: string
+          minLength: 50
+        categorySlug:
+          type: string
+        citySlug:
+          type: string
+        companyName:
+          type: string
+          minLength: 2
+          maxLength: 200
+        employmentType:
+          type: string
+          enum: [full-time, part-time, contract, internship, remote]
+        contactEmail:
+          type: string
+          format: email
+        applyUrl:
+          type: string
+          format: uri
+        salaryMin:
+          type: integer
+          minimum: 0
+        salaryMax:
+          type: integer
+          minimum: 0
+        images:
+          type: array
+          items:
+            type: string
+          maxItems: 10
+
+    ClassifiedCreateRequest:
+      type: object
+      required: [title, description, categorySlug, priceType, contactName, contactEmail, contactPhone]
+      properties:
+        title:
+          type: string
+          minLength: 5
+          maxLength: 200
+        description:
+          type: string
+          minLength: 50
+        categorySlug:
+          type: string
+        citySlug:
+          type: string
+        priceType:
+          type: string
+          enum: [fixed, negotiable, free, monthly]
+        priceAmount:
+          type: integer
+          minimum: 0
+        contactName:
+          type: string
+          minLength: 2
+          maxLength: 100
+        contactEmail:
+          type: string
+          format: email
+        contactPhone:
+          type: string
+          pattern: '^(\+46|0)7[0-9]{8}$'
+        images:
+          type: array
+          items:
+            type: string
+          maxItems: 10
+
+    BusinessCreateRequest:
+      type: object
+      required: [title, description, categorySlug, contactEmail, contactPhone]
+      properties:
+        title:
+          type: string
+          minLength: 5
+          maxLength: 200
+        description:
+          type: string
+          minLength: 50
+        categorySlug:
+          type: string
+        citySlug:
+          type: string
+        address:
+          type: string
+        contactEmail:
+          type: string
+          format: email
+        contactPhone:
+          type: string
+        website:
+          type: string
+          format: uri
+        images:
+          type: array
+          items:
+            type: string
+          maxItems: 10
+
+    ListingUpdateRequest:
+      type: object
+      properties:
+        title:
+          type: string
+          minLength: 5
+          maxLength: 200
+        description:
+          type: string
+          minLength: 50
+        categorySlug:
+          type: string
+        citySlug:
+          type: string
+        contactName:
+          type: string
+        contactEmail:
+          type: string
+          format: email
+        contactPhone:
+          type: string
+        priceType:
+          type: string
+          enum: [fixed, negotiable, free, monthly]
+        priceAmount:
+          type: integer
+        companyName:
+          type: string
+        employmentType:
+          type: string
+          enum: [full-time, part-time, contract, internship, remote]
+        applyUrl:
+          type: string
+          format: uri
+        salaryMin:
+          type: integer
+        salaryMax:
+          type: integer
+        address:
+          type: string
+        website:
+          type: string
+          format: uri
+        images:
+          type: array
+          items:
+            type: string
+          maxItems: 10
+
+    StatusPageResponse:
+      type: object
+      properties:
+        listing:
+          $ref: '#/components/schemas/ListingResponse'
+        actions:
+          type: object
+          properties:
+            canEdit:
+              type: boolean
+            canRenew:
+              type: boolean
+            canClose:
+              type: boolean
+            canReopen:
+              type: boolean
+            canDelete:
+              type: boolean
+
+    # ===== Taxonomy =====
+    Category:
+      type: object
+      properties:
+        slug:
+          type: string
+        nameFa:
+          type: string
+        nameSv:
+          type: string
+        parentSlug:
+          type: string
+          nullable: true
+        sortOrder:
+          type: integer
+        icon:
+          type: string
+
+    City:
+      type: object
+      properties:
+        slug:
+          type: string
+        nameFa:
+          type: string
+        nameSv:
+          type: string
+        region:
+          type: string
+        sortOrder:
+          type: integer
+
+    # ===== News =====
+    NewsArticle:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+        title:
+          type: string
+        excerpt:
+          type: string
+        content:
+          type: string
+        categorySlug:
+          type: string
+        coverImage:
+          type: string
+          nullable: true
+        publishedAt:
+          type: string
+          format: date-time
+        author:
+          $ref: '#/components/schemas/User'
+
+    NewsListResponse:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/NewsArticle'
+        meta:
+          $ref: '#/components/schemas/PaginationMeta'
+
+    # ===== Ad Server =====
+    AdPlacement:
+      type: object
+      properties:
+        key:
+          type: string
+        nameFa:
+          type: string
+        nameSv:
+          type: string
+
+    Ad:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        placementKey:
+          type: string
+        title:
+          type: string
+        imageUrl:
+          type: string
+          format: uri
+        targetUrl:
+          type: string
+          format: uri
+          nullable: true
+
+    AdBoardRequest:
+      type: object
+      required: [placements]
+      properties:
+        placements:
+          type: array
+          items:
+            type: string
+        userId:
+          type: string
+          format: uuid
+
+    AdBoardResponse:
+      type: object
+      properties:
+        ads:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              $ref: '#/components/schemas/Ad'
+
+    ImpressionRequest:
+      type: object
+      required: [adId, placementKey]
+      properties:
+        adId:
+          type: string
+          format: uuid
+        placementKey:
+          type: string
+
+    # ===== Reports =====
+    Report:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        reporter:
+          $ref: '#/components/schemas/User'
+        contentType:
+          type: string
+          enum: [listing, news, business, user]
+        contentId:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          enum: [spam, inappropriate, fake_scam, duplicate, copyright, other]
+        description:
+          type: string
+        status:
+          type: string
+          enum: [open, dismissed, warned, removed]
+        createdAt:
+          type: string
+          format: date-time
+
+    ReportActionRequest:
+      type: object
+      properties:
+        action:
+          type: string
+          enum: [dismiss, warn, remove]
+        message:
+          type: string
+
+    # ===== Admin =====
+    AdminUserListResponse:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/User'
+        meta:
+          $ref: '#/components/schemas/PaginationMeta'
+
+    AdminListingListResponse:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ListingResponse'
+        meta:
+          $ref: '#/components/schemas/PaginationMeta'
+
+    AdminReportListResponse:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Report'
+        meta:
+          $ref: '#/components/schemas/PaginationMeta'
+
+    RoleChangeRequest:
+      type: object
+      required: [role]
+      properties:
+        role:
+          type: string
+          enum: [user, moderator, admin]
+
+    SuspendRequest:
+      type: object
+      properties:
+        suspended:
+          type: boolean
+        reason:
+          type: string
+
+    ApproveListingRequest:
+      type: object
+      properties:
+        note:
+          type: string
+
+    RejectListingRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+
+    MoreInfoRequest:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+
+security:
+  - BearerAuth: []
+  - CookieAuth: []
+
+paths:
+  # ===== Authentication =====
+  /api/auth/signup:
+    post:
+      tags: [Authentication]
+      summary: Register new user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignupRequest'
+      responses:
+        '201':
+          description: User created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Email already exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/auth/login:
+    post:
+      tags: [Authentication]
+      summary: Login user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Login successful
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '401':
+          description: Invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/auth/refresh:
+    post:
+      tags: [Authentication]
+      summary: Refresh access token
+      security:
+        - CookieAuth: []
+      responses:
+        '200':
+          description: Token refreshed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accessToken:
+                    type: string
+        '401':
+          description: Invalid refresh token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/auth/logout:
+    post:
+      tags: [Authentication]
+      summary: Logout user
+      security:
+        - BearerAuth: []
+        - CookieAuth: []
+      responses:
+        '200':
+          description: Logged out
+
+  /api/auth/forgot-password:
+    post:
+      tags: [Authentication]
+      summary: Request password reset email
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForgotPasswordRequest'
+      responses:
+        '200':
+          description: Reset email sent (if account exists)
+
+  /api/auth/reset-password:
+    post:
+      tags: [Authentication]
+      summary: Reset password with token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetPasswordRequest'
+      responses:
+        '200':
+          description: Password reset successful
+        '400':
+          description: Invalid or expired token
+
+  /api/auth/me:
+    get:
+      tags: [Authentication]
+      summary: Get current user profile
+      security:
+        - BearerAuth: []
+        - CookieAuth: []
+      responses:
+        '200':
+          description: User profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          description: Not authenticated
+
+  /api/auth/2fa/setup:
+    post:
+      tags: [Authentication]
+      summary: Generate 2FA secret
+      security:
+        - BearerAuth: []
+        - CookieAuth: []
+      responses:
+        '200':
+          description: 2FA setup data
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TwoFASetupResponse'
+
+  /api/auth/2fa/verify:
+    post:
+      tags: [Authentication]
+      summary: Verify 2FA code during setup
+      security:
+        - BearerAuth: []
+        - CookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TwoFAVerifyRequest'
+      responses:
+        '200':
+          description: 2FA enabled
+        '400':
+          description: Invalid code
+
+  /api/auth/2fa/disable:
+    post:
+      tags: [Authentication]
+      summary: Disable 2FA
+      security:
+        - BearerAuth: []
+        - CookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TwoFADisableRequest'
+      responses:
+        '200':
+          description: 2FA disabled
+        '400':
+          description: Invalid code or password
+
+  # ===== Listings - Jobs =====
+  /api/listings/jobs:
+    get:
+      tags: [Listings - Jobs]
+      summary: List job postings
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: perPage
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: categorySlug
+          in: query
+          schema:
+            type: string
+        - name: citySlug
+          in: query
+          schema:
+            type: string
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [newest, price_asc, price_desc, relevance]
+            default: newest
+        - name: q
+          in: query
+          schema:
+            type: string
+            description: Search query
+      responses:
+        '200':
+          description: List of jobs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListingListResponse'
+
+    post:
+      tags: [Listings - Jobs]
+      summary: Create job posting
+      security:
+        - BearerAuth: []
+        - CookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JobCreateRequest'
+      responses:
+        '201':
+          description: Job created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListingResponse'
+        '400':
+          description: Validation error
+        '401':
+          description: Not authenticated
+
+  /api/listings/jobs/{id}:
+    get:
+      tags: [Listings - Jobs]
+      summary: Get job detail
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Job detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobListing'
+        '404':
+          description: Not found
+
+    put:
+      tags: [Listings - Jobs]
+      summary: Update job posting
+      security:
+        - BearerAuth: []
+        - CookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ListingUpdateRequest'
+      responses:
+        '200':
+          description: Job updated
+        '401':
+          description: Not authenticated
+        '403':
+          description: Not owner or admin
+        '404':
+          description: Not found
+
+    delete:
+      tags: [Listings - Jobs]
+      summary: Delete job posting
+      security:
+        - BearerAuth: []
+        - CookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Deleted
+        '401':
+          description: Not authenticated
+        '403':
+          description: Not owner or admin
+        '404':
+          description: Not found
+
+  # ===== Listings - Classifieds =====
+  /api/listings/classifieds:
+    get:
+      tags: [Listings - Classifieds]
+      summary: List classified ads
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: perPage
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: categorySlug
+          in: query
+          schema:
+            type: string
+        - name: citySlug
+          in: query
+          schema:
+            type: string
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [newest, price_asc, price_desc, relevance]
+            default: newest
+        - name: priceType
+          in: query
+          schema:
+            type: string
+            enum: [fixed, negotiable, free, monthly]
+        - name: q
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: List of classifieds
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListingListResponse'
+
+    post:
+      tags: [Listings - Classifieds]
+      summary: Create classified ad (guest allowed)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClassifiedCreateRequest'
+      responses:
+        '201':
+          description: Classified created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClassifiedListing'
+        '400':
+          description: Validation error
+
+  /api/listings/classifieds/{id}:
+    get:
+      tags: [Listings - Classifieds]
+      summary: Get classified detail
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Classified detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClassifiedListing'
+        '404':
+          description: Not found
+
+  # ===== Listings - Businesses =====
+  /api/listings/businesses:
+    get:
+      tags: [Listings - Businesses]
+      summary: List businesses
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: perPage
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: categorySlug
+          in: query
+          schema:
+            type: string
+        - name: citySlug
+          in: query
+          schema:
+            type: string
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [newest, relevance]
+            default: newest
+        - name: q
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: List of businesses
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListingListResponse'
+
+    post:
+      tags: [Listings - Businesses]
+      summary: Create business listing
+      security:
+        - BearerAuth: []
+        - CookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BusinessCreateRequest'
+      responses:
+        '201':
+          description: Business created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BusinessListing'
+        '400':
+          description: Validation error
+        '401':
+          description: Not authenticated
+
+  /api/listings/businesses/{id}:
+    get:
+      tags: [Listings - Businesses]
+      summary: Get business detail
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Business detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BusinessListing'
+        '404':
+          description: Not found
+
+  # ===== Listings - Management (Token-based) =====
+  /api/listings/status/{type}/{token}:
+    get:
+      tags: [Listings - Management]
+      summary: Get listing status by token
+      parameters:
+        - name: type
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [job, classified, business]
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Status page data
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusPageResponse'
+        '404':
+          description: Not found
+
+  /api/listings/{type}/{token}/renew:
+    post:
+      tags: [Listings - Management]
+      summary: Renew listing (extend 30 days)
+      parameters:
+        - name: type
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [job, classified, business]
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Renewed
+        '400':
+          description: Already renewed within 24h
+        '404':
+          description: Not found
+
+  /api/listings/{type}/{token}/close:
+    post:
+      tags: [Listings - Management]
+      summary: Close listing
+      parameters:
+        - name: type
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [job, classified, business]
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Closed
+        '404':
+          description: Not found
+
+  /api/listings/{type}/{token}/reopen:
+    post:
+      tags: [Listings - Management]
+      summary: Reopen closed listing
+      parameters:
+        - name: type
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [job, classified, business]
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Reopened
+        '404':
+          description: Not found
+
+  /api/listings/{type}/{token}:
+    delete:
+      tags: [Listings - Management]
+      summary: Delete listing
+      parameters:
+        - name: type
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [job, classified, business]
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Deleted
+        '404':
+          description: Not found
+
+  # ===== Taxonomy =====
+  /api/taxonomy/jobs:
+    get:
+      tags: [Taxonomy]
+      summary: Get job categories
+      responses:
+        '200':
+          description: Job categories
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Category'
+
+  /api/taxonomy/classifieds:
+    get:
+      tags: [Taxonomy]
+      summary: Get classified categories
+      responses:
+        '200':
+          description: Classified categories
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Category'
+
+  /api/taxonomy/businesses:
+    get:
+      tags: [Taxonomy]
+      summary: Get business categories
+      responses:
+        '200':
+          description: Business categories
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Category'
+
+  /api/taxonomy/cities:
+    get:
+      tags: [Taxonomy]
+      summary: Get all cities
+      responses:
+        '200':
+          description: Cities
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/City'
+
+  # ===== News =====
+  /api/news:
+    get:
+      tags: [News]
+      summary: List news articles
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: perPage
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: categorySlug
+          in: query
+          schema:
+            type: string
+        - name: q
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: News list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NewsListResponse'
+
+  /api/news/{slug}:
+    get:
+      tags: [News]
+      summary: Get news article detail
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: News article
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NewsArticle'
+        '404':
+          description: Not found
+
+  /api/news/category/{slug}:
+    get:
+      tags: [News]
+      summary: Get news category archive
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Category archive
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NewsListResponse'
+
+  # ===== Ad Server =====
+  /api/ads/board:
+    post:
+      tags: [Ad Server]
+      summary: Get ads for placements
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdBoardRequest'
+      responses:
+        '200':
+          description: Ads for placements
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdBoardResponse'
+
+  /api/ads/impression:
+    post:
+      tags: [Ad Server]
+      summary: Record ad impression
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImpressionRequest'
+      responses:
+        '204':
+          description: Recorded
+
+  # ===== Admin =====
+  /api/admin/users:
+    get:
+      tags: [Admin]
+      summary: List users (admin only)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: perPage
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: role
+          in: query
+          schema:
+            type: string
+            enum: [user, moderator, admin]
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [active, suspended, pending]
+        - name: q
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: User list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUserListResponse'
+        '403':
+          description: Forbidden
+
+  /api/admin/users/{id}:
+    get:
+      tags: [Admin]
+      summary: Get user detail
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: User detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '404':
+          description: Not found
+
+    put:
+      tags: [Admin]
+      summary: Update user role
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleChangeRequest'
+      responses:
+        '200':
+          description: Role updated
+        '403':
+          description: Forbidden
+
+  /api/admin/users/{id}/suspend:
+    put:
+      tags: [Admin]
+      summary: Suspend/unsuspend user
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SuspendRequest'
+      responses:
+        '200':
+          description: User suspended/unsuspended
+        '403':
+          description: Forbidden
+
+  /api/admin/listings:
+    get:
+      tags: [Admin]
+      summary: List all listings with filters
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: perPage
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [pending, approved, rejected, closed, expired, removed]
+        - name: type
+          in: query
+          schema:
+            type: string
+            enum: [job, classified, business]
+        - name: categorySlug
+          in: query
+          schema:
+            type: string
+        - name: citySlug
+          in: query
+          schema:
+            type: string
+        - name: q
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Listing list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminListingListResponse'
+
+  /api/admin/listings/{id}/approve:
+    put:
+      tags: [Admin]
+      summary: Approve listing
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApproveListingRequest'
+      responses:
+        '200':
+          description: Approved
+        '404':
+          description: Not found
+
+  /api/admin/listings/{id}/reject:
+    put:
+      tags: [Admin]
+      summary: Reject listing
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RejectListingRequest'
+      responses:
+        '200':
+          description: Rejected
+        '404':
+          description: Not found
+
+  /api/admin/listings/{id}/more-info:
+    put:
+      tags: [Admin]
+      summary: Request more info from author
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MoreInfoRequest'
+      responses:
+        '200':
+          description: Request sent
+        '404':
+          description: Not found
+
+  /api/admin/reports:
+    get:
+      tags: [Admin]
+      summary: List content reports
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: perPage
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [open, dismissed, warned, removed]
+        - name: type
+          in: query
+          schema:
+            type: string
+            enum: [listing, news, business, user]
+      responses:
+        '200':
+          description: Report list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminReportListResponse'
+
+  /api/admin/reports/{id}/dismiss:
+    put:
+      tags: [Admin]
+      summary: Dismiss report
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Dismissed
+
+  /api/admin/reports/{id}/warn:
+    put:
+      tags: [Admin]
+      summary: Warn user from report
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportActionRequest'
+      responses:
+        '200':
+          description: Warning sent
+
+  /api/admin/reports/{id}/remove:
+    put:
+      tags: [Admin]
+      summary: Remove reported content
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportActionRequest'
+      responses:
+        '200':
+          description: Content removed
+
+  /api/admin/audit-log:
+    get:
+      tags: [Admin]
+      summary: Get audit log
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: perPage
+          in: query
+          schema:
+            type: integer
+            default: 100
+        - name: actorId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: action
+          in: query
+          schema:
+            type: string
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: Audit log entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        actorId:
+                          type: string
+                          format: uuid
+                        action:
+                          type: string
+                        targetType:
+                          type: string
+                        targetId:
+                          type: string
+                        metadata:
+                          type: object
+                        ipAddress:
+                          type: string
+                        userAgent:
+                          type: string
+                        createdAt:
+                          type: string
+                          format: date-time
+                  meta:
+                    $ref: '#/components/schemas/PaginationMeta'

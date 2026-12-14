@@ -1,0 +1,49 @@
+{
+  "name": "tillsamans-backend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "API Tillsammans — Fastify + PostgreSQL",
+  "engines": {
+    "node": ">=20.6"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --watch src/server.js",
+    "start": "node --env-file-if-exists=.env src/server.js",
+    "dev:db": "node --env-file-if-exists=.env scripts/dev-db.mjs",
+    "db:setup": "node --env-file-if-exists=.env scripts/db-setup.js",
+    "db:migrate": "node --env-file-if-exists=.env scripts/db-migrate.js",
+    "db:rollup": "node --env-file-if-exists=.env scripts/rollup.js",
+    "db:backup": "node --env-file-if-exists=.env scripts/backup.js",
+    "db:restore-drill": "node --env-file-if-exists=.env scripts/restore-drill.js",
+    "test:fresh": "node --env-file-if-exists=.env scripts/test-fresh-db.mjs",
+    "test": "node scripts/with-test-db.mjs -- node --disable-warning=ExperimentalWarning --experimental-strip-types --env-file-if-exists=.env --test-concurrency=1 --test test/*.test.mjs",
+    "test:db": "node scripts/with-test-db.mjs -- node --test",
+    "test:unit": "node --disable-warning=ExperimentalWarning --experimental-strip-types --env-file-if-exists=.env --test-concurrency=1 --test test/*.test.mjs",
+    "test:watch": "node scripts/with-test-db.mjs -- node --disable-warning=ExperimentalWarning --experimental-strip-types --env-file-if-exists=.env --test-concurrency=1 --watch --test test/*.test.mjs",
+    "test:coverage": "node scripts/with-test-db.mjs -- c8 node --disable-warning=ExperimentalWarning --experimental-strip-types --env-file-if-exists=.env --test-concurrency=1 --test test/*.test.mjs",
+    "test:coverage:check": "node scripts/with-test-db.mjs -- c8 --check-coverage --lines 100 --branches 100 --functions 100 --statements 100 node --disable-warning=ExperimentalWarning --experimental-strip-types --env-file-if-exists=.env --test-concurrency=1 --test test/*.test.mjs",
+    "test:e2e:live": "node --env-file-if-exists=.env scripts/e2e-live.mjs",
+    "db:demo": "node --env-file-if-exists=.env scripts/demo-content.js",
+    "check:placements": "node --env-file-if-exists=.env scripts/check-placements.mjs",
+    "admin:promote": "node --env-file-if-exists=.env scripts/promote-admin.js",
+    "admin:set": "node --env-file-if-exists=.env scripts/set-panel-admin.mjs"
+  },
+  "dependencies": {
+    "@fastify/compress": "^8.3.1",
+    "@fastify/cookie": "^11.0.2",
+    "@fastify/cors": "^11.1.0",
+    "@fastify/helmet": "^13.0.2",
+    "@fastify/multipart": "^10.1.9",
+    "@fastify/rate-limit": "^11.2.2",
+    "fastify": "^5.12.8",
+    "otpauth": "^9.6.0",
+    "pg": "^8.23.1",
+    "qrcode": "^1.5.4",
+    "sharp": "^0.34.5",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "c8": "^12.0.0"
+  }
+}

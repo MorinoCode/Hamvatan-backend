@@ -1,0 +1,54 @@
+import { config } from '../config.js'
+import { HttpError } from './httpError.js'
+
+// دسترسی پنل مدیریت با نقش کاربر کنترل می‌شود، نه با یک رمز/مسیر مخفی.
+// این گارد روی همه مسیرهای /api/admin اجرا می‌شود تا حتی با حدس زدن مسیر
+// هم بدون نشست معتبر و نقش admin پاسخی برگردانده نشود.
+
+const PRIVILEGED_ROLES = new Set(['admin', 'moderator'])
+
+/**
+ * نقش‌های مدیریتی در production فقط با ورود دومرحله‌ای فعال قابل استفاده‌اند؛
+ * در غیر این صورت با یک رمز لو رفته می‌توان کل پنل را کنترل کرد.
+ * مسیرهای ثبت 2FA (`/api/auth/2fa/*`) پشت این گارد نیستند، پس کاربر می‌تواند
+ * وارد شود، 2FA را فعال کند و بعد پنل باز شود.
+ */
+export function requireRole(...roles) {
+  const allowed = new Set(roles)
+  const requiresTwoFactor =
+    config.auth.requirePrivilegedTwoFactor && roles.some((role) => PRIVILEGED_ROLES.has(role))
+
+  return async function roleGuard(request) {
+    if (!request.authUser) {
+      throw new HttpError(401, 'برای دسترسی به این بخش باید وارد شوید', { code: 'unauthorized' })
+    }
+    if (!allowed.has(request.authUser.role)) {
+      throw new HttpError(403, 'این حساب دسترسی مدیریت ندارد', { code: 'forbidden' })
+    }
+    if (requiresTwoFactor && !request.authUser.twoFactorEnabled) {
+      throw new HttpError(403, 'برای دسترسی به پنل مدیریت باید ورود دومرحله‌ای را فعال کنید', {
+        code: 'two_factor_enrollment_required',
+      })
+    }
+  }
+}
+
+/**
+ * تأیید مجدد هویت برای عملیات حساس (تغییر نقش/وضعیت، خروجی انبوه). نشست
+ * طولانی‌عمر کافی نیست؛ پنجره‌ی تأیید کوتاه است و از `POST /api/auth/step-up`
+ * ساخته می‌شود.
+ */
+export function requireStepUp() {
+  return async function stepUpGuard(request) {
+    if (!request.authUser) {
+      throw new HttpError(401, 'برای این کار باید وارد شوید', { code: 'unauthorized' })
+    }
+
+    const until = request.authUser.stepUpUntil ? new Date(request.authUser.stepUpUntil).getTime() : 0
+    if (!(until > Date.now())) {
+      throw new HttpError(403, 'برای این عملیات باید هویت خود را دوباره تأیید کنید', {
+        code: 'step_up_required',
+      })
+    }
+  }
+}

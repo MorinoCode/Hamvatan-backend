@@ -1,0 +1,8 @@
+{
+  "all": true,
+  "include": ["src/**/*.js", "src/**/*.mjs"],
+  "exclude": ["src/**/*.test.*"],
+  "reporter": ["text", "text-summary", "json-summary", "json"],
+  "reports-dir": "coverage",
+  "clean": true
+}
