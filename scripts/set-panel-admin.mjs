@@ -2,6 +2,7 @@
 //   node --env-file-if-exists=.env scripts/set-panel-admin.mjs <email> <password>
 // حساب ساخته/به‌روزرسانی می‌شود و بقیه حساب‌ها (که می‌توانند وارد پنل شوند) حذف می‌شوند.
 import { closePool, query } from '../src/db/pool.js'
+import { loginThrottleKey } from '../src/lib/loginThrottle.js'
 import { hashPassword } from '../src/lib/password.js'
 
 const email = String(process.argv[2] ?? '').trim().toLowerCase()
@@ -21,8 +22,6 @@ if (!email || password.length < 8) {
            role = 'admin',
            status = 'active',
            email_verified_at = COALESCE(users.email_verified_at, now()),
-           failed_login_attempts = 0,
-           locked_until = NULL,
            totp_secret = NULL,
            totp_enabled_at = NULL,
            totp_last_step = NULL,
@@ -30,6 +29,7 @@ if (!email || password.length < 8) {
      RETURNING id, email, role`,
     [email, email.split('@')[0] || 'Admin', hash],
   )
+  await query('DELETE FROM login_throttles WHERE email_hash = $1', [loginThrottleKey(email)])
   console.log(`حساب مدیر آماده شد: ${rows[0].email} (id=${rows[0].id}, role=${rows[0].role})`)
 
   const removed = await query('DELETE FROM users WHERE email <> $1 RETURNING email, role', [email])

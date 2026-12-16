@@ -4,177 +4,151 @@ import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import test, { after, before } from 'node:test'
 
-// مسیر دریافت خبر با کلید ثابت. کلید باید پیش از import شدن config ست شود، پس
-// app به‌صورت داینامیک بارگذاری می‌شود؛ حالت «بدون کلید» هم در یک پروسهٔ فرزند
-// واقعی سنجیده می‌شود تا شاخهٔ ۵۰۳ هم پوشش بگیرد.
+// شاخه‌های کناری دریافت خبر v2: مسیر بستهٔ بدون کلید (۵۰۳)، انتشار خودکار
+// کلید env، خطای غیرمنتظرهٔ درج، برخورد اسلاگ و خطای ذخیرهٔ تصویر.
 
-const INGEST_KEY = `ingest-key-${randomUUID().slice(0, 8)}`
-process.env.NEWS_INGEST_KEY = INGEST_KEY
+const runId = randomUUID().slice(0, 8)
+const ENV_KEY = `ingest-branch-key-${runId}`
+process.env.NEWS_INGEST_KEY = ENV_KEY
 
 const { buildApp } = await import('../src/app.js')
 const { closePool, query } = await import('../src/db/pool.js')
-
-const ORIGIN = 'http://localhost:5173'
-const runId = randomUUID().slice(0, 8)
-const EMAIL = `ingest-branch-${runId}@example.test`
-const PASSWORD = 'IngestBranchPass123'
+const { config } = await import('../src/config.js')
+const { setImageDownloaderForTests, CoverImageError } = await import('../src/lib/ingestImage.js')
 
 let app
-let cookie
-let newsCategory = null
-const createdNews = []
 
-function cookieOf(response) {
-  const raw = response.headers['set-cookie']
-  return (Array.isArray(raw) ? raw[0] : raw).split(';')[0]
-}
-
-async function api(method, url, { body, key = INGEST_KEY, auth = false } = {}) {
-  const response = await app.inject({
-    method,
-    url,
-    headers: {
-      origin: ORIGIN,
-      ...(key ? { 'x-ingest-key': key } : {}),
-      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
-      ...(auth && cookie ? { cookie } : {}),
-    },
-    remoteAddress: '203.0.113.150',
-    payload: body !== undefined ? JSON.stringify(body) : undefined,
-  })
-  let parsed = null
-  try {
-    parsed = response.json()
-  } catch {
-    parsed = null
-  }
-  return { status: response.statusCode, body: parsed }
-}
-
-before(async () => {
-  app = await buildApp({ logger: false })
-  await app.ready()
-  const signup = await app.inject({
-    method: 'POST',
-    url: '/api/auth/signup',
-    headers: { origin: ORIGIN },
-    remoteAddress: '203.0.113.151',
-    payload: { displayName: `Ingest ${runId}`, email: EMAIL, password: PASSWORD },
-  })
-  assert.equal(signup.statusCode, 201, signup.body)
-  cookie = cookieOf(signup)
-  const category = await query('SELECT slug FROM news_categories ORDER BY id LIMIT 1')
-  newsCategory = category.rows[0]?.slug ?? null
-})
-
-after(async () => {
-  for (const id of createdNews) await query('DELETE FROM news_articles WHERE id = $1', [id])
-  await query('DELETE FROM user_sessions WHERE user_id IN (SELECT id FROM users WHERE email = $1)', [EMAIL])
-  await query('DELETE FROM users WHERE email = $1', [EMAIL])
-  await app?.close()
-  await closePool()
-})
-
-function payload(overrides = {}) {
+function article(overrides = {}) {
   return {
-    title: `Ingest ${runId} خبر آزمون`,
-    slug: null,
-    categorySlug: newsCategory,
-    sourceSlug: null,
-    sourceUrl: null,
-    summary: 'خلاصه خبر دریافتی از ایجنت.',
-    body: 'متن کامل خبر دریافتی از ایجنت برای آزمون شاخه‌ها.',
-    readingTime: 2,
-    coverImageUrl: null,
-    imageAlt: null,
-    status: 'draft',
-    publishedAt: null,
+    externalId: `ext-${runId}-${randomUUID().slice(0, 8)}`,
+    title: `خبر شاخه ${runId}`,
+    categorySlug: 'economy',
+    sourceName: 'Dagens Nyheter',
+    sourceUrl: `https://example.test/branch/${runId}/${randomUUID().slice(0, 6)}`,
+    summary: 'خلاصهٔ آزمون شاخه‌ها',
+    body: 'متن آزمون.',
+    originalLanguage: 'en',
+    readingTime: '4',
     ...overrides,
   }
 }
 
-test('a wrong or missing key is refused before touching the body', async () => {
-  const wrong = await api('POST', '/api/ingest/news', { body: payload(), key: 'wrong-key' })
-  assert.equal(wrong.status, 401, JSON.stringify(wrong.body))
+async function ingest(body) {
+  const response = await app.inject({
+    method: 'POST',
+    url: '/api/ingest/news',
+    headers: { 'content-type': 'application/json', 'x-ingest-key': ENV_KEY },
+    remoteAddress: '203.0.113.150',
+    payload: JSON.stringify(body),
+  })
+  return { status: response.statusCode, body: response.json() }
+}
 
-  const missing = await api('POST', '/api/ingest/news', { body: payload(), key: null })
-  assert.equal(missing.status, 401, JSON.stringify(missing.body))
+before(async () => {
+  app = await buildApp({ logger: false })
 })
 
-test('a valid key stores a draft news row', async () => {
-  const response = await api('POST', '/api/ingest/news', { body: payload() })
-  assert.equal(response.status, 201, JSON.stringify(response.body))
-  createdNews.push(response.body.id)
-  assert.equal(response.body.status, 'draft')
+after(async () => {
+  await query('DELETE FROM news_articles WHERE external_id LIKE $1', [`ext-${runId}-%`])
+  await app.close()
+  await closePool()
 })
 
-test('ingest trims blank optional text and normalises urls', async () => {
-  const response = await api('POST', '/api/ingest/news', {
-    body: payload({
-      title: `  Ingest ${runId} trim  `,
-      sourceUrl: '   ',
-      coverImageUrl: '',
-      summary: '   ',
-      body: 'متن خبر با فیلدهای سفید برای آزمون نرمال‌سازی.',
-      imageAlt: '   ',
-    }),
-  })
-  assert.equal(response.status, 201, JSON.stringify(response.body))
-  createdNews.push(response.body.id)
-  const { rows } = await query('SELECT title, source_url, cover_image_url, summary FROM news_articles WHERE id = $1', [
-    response.body.id,
-  ])
-  assert.equal(rows[0].title, `Ingest ${runId} trim`)
-  assert.equal(rows[0].source_url, null)
-  assert.equal(rows[0].cover_image_url, null)
-  assert.equal(rows[0].summary, null)
+test('the env key with auto-publish turned on publishes at once', async () => {
+  config.ingest.envAutoPublish = true
+  try {
+    const response = await ingest(article())
+    assert.equal(response.status, 201, JSON.stringify(response.body))
+    assert.equal(response.body.status, 'published')
+    const { rows } = await query('SELECT reading_time_minutes, ingest_client_id FROM news_articles WHERE id = $1', [
+      response.body.id,
+    ])
+    assert.equal(rows[0].reading_time_minutes, 4)
+    assert.equal(rows[0].ingest_client_id, null)
+  } finally {
+    config.ingest.envAutoPublish = false
+  }
 })
 
-test('ingest rejects a non-string title, a bad image and a missing alt', async () => {
-  const numericTitle = await api('POST', '/api/ingest/news', { body: payload({ title: 12345 }) })
-  assert.equal(numericTitle.status, 422, JSON.stringify(numericTitle.body))
-
-  const badImage = await api('POST', '/api/ingest/news', {
-    body: payload({ coverImageUrl: 'ftp://example.test/a.png' }),
+test('a storage failure is reported as a cover warning, not a failed article', async () => {
+  const restore = setImageDownloaderForTests(async () => {
+    throw new CoverImageError('blocked_address', 'نشانی تصویر به شبکهٔ داخلی اشاره می‌کند')
   })
-  assert.equal(badImage.status, 422, JSON.stringify(badImage.body))
-
-  const noAlt = await api('POST', '/api/ingest/news', {
-    body: payload({ coverImageUrl: `https://example.test/${runId}.png` }),
-  })
-  assert.equal(noAlt.status, 422, JSON.stringify(noAlt.body))
-  assert.ok(noAlt.body.fields?.imageAlt, JSON.stringify(noAlt.body))
+  try {
+    const response = await ingest(article({ coverImageUrl: 'https://10.0.0.1/x.jpg', imageAlt: 'x' }))
+    assert.equal(response.status, 202)
+    assert.equal(response.body.warnings.coverImageUrl, 'نشانی تصویر به شبکهٔ داخلی اشاره می‌کند')
+  } finally {
+    restore()
+  }
 })
 
-test('ingest rejects a duplicate source article and an unknown category', async () => {
-  const first = await api('POST', '/api/ingest/news', {
-    body: payload({
-      title: `Ingest ${runId} source`,
-      sourceUrl: `https://example.test/${runId}/source`,
-      body: 'متن خبر برای آزمون منبع تکراری.',
-    }),
-  })
-  assert.equal(first.status, 201, JSON.stringify(first.body))
-  createdNews.push(first.body.id)
-
-  const duplicate = await api('POST', '/api/ingest/news', {
-    body: payload({
-      title: `Ingest ${runId} source again`,
-      sourceUrl: `https://example.test/${runId}/source`,
-      body: 'متن خبر تکراری برای آزمون.',
-    }),
-  })
-  // همان منبع دوباره: پاسخ idempotent با همان ردیف، نه خطا.
-  assert.equal(duplicate.status, 200, JSON.stringify(duplicate.body))
-  assert.equal(duplicate.body.id, first.body.id)
-
-  const unknownCategory = await api('POST', '/api/ingest/news', {
-    body: payload({ categorySlug: `no-such-category-${runId}` }),
-  })
-  assert.equal(unknownCategory.status, 422, JSON.stringify(unknownCategory.body))
+test('an unexpected insert failure is a server error and leaves no row', async () => {
+  await query(
+    `CREATE OR REPLACE FUNCTION fault_news_insert() RETURNS trigger AS $$
+       BEGIN RAISE EXCEPTION 'forced failure'; END;
+     $$ LANGUAGE plpgsql`,
+  )
+  await query(
+    'CREATE TRIGGER fault_news_insert BEFORE INSERT ON news_articles FOR EACH ROW EXECUTE FUNCTION fault_news_insert()',
+  )
+  const input = article()
+  try {
+    const response = await ingest(input)
+    assert.equal(response.status, 500)
+  } finally {
+    await query('DROP TRIGGER IF EXISTS fault_news_insert ON news_articles')
+    await query('DROP FUNCTION IF EXISTS fault_news_insert()')
+  }
+  const { rows } = await query('SELECT 1 FROM news_articles WHERE external_id = $1', [input.externalId])
+  assert.equal(rows.length, 0)
 })
 
-test('without a configured key the route is closed with 503', () => {
+test('a unique violation inside the transaction becomes a retryable 409', async () => {
+  await query(
+    `CREATE OR REPLACE FUNCTION dup_news_insert() RETURNS trigger AS $$
+       BEGIN RAISE unique_violation USING MESSAGE = 'forced duplicate'; END;
+     $$ LANGUAGE plpgsql`,
+  )
+  await query(
+    'CREATE TRIGGER dup_news_insert BEFORE INSERT ON news_articles FOR EACH ROW EXECUTE FUNCTION dup_news_insert()',
+  )
+  try {
+    const response = await ingest(article())
+    assert.equal(response.status, 409, JSON.stringify(response.body))
+    assert.equal(response.body.code, 'conflict')
+  } finally {
+    await query('DROP TRIGGER IF EXISTS dup_news_insert ON news_articles')
+    await query('DROP FUNCTION IF EXISTS dup_news_insert()')
+  }
+})
+
+test('a retry that reaches the transaction after the first commit gets the committed row', async () => {
+  await query(
+    `CREATE OR REPLACE FUNCTION slow_news_insert() RETURNS trigger AS $$
+       BEGIN PERFORM pg_sleep(0.4); RETURN NEW; END;
+     $$ LANGUAGE plpgsql`,
+  )
+  await query(
+    'CREATE TRIGGER slow_news_insert BEFORE INSERT ON news_articles FOR EACH ROW EXECUTE FUNCTION slow_news_insert()',
+  )
+  const input = article()
+  try {
+    const [first, second] = await Promise.all([ingest(input), ingest(input)])
+    const statuses = [first.status, second.status].sort()
+    assert.deepEqual(statuses, [200, 202])
+    assert.equal(first.body.id, second.body.id)
+  } finally {
+    await query('DROP TRIGGER IF EXISTS slow_news_insert ON news_articles')
+    await query('DROP FUNCTION IF EXISTS slow_news_insert()')
+  }
+})
+
+test('without any key on the server the route is closed with 503', async () => {
+  const { rows } = await query('SELECT count(*)::int AS n FROM news_ingest_clients')
+  // آزمون فقط وقتی معنا دارد که هیچ ابزاری در دیتابیس آزمون نمانده باشد.
+  if (rows[0].n > 0) return
+
   const backend = fileURLToPath(new URL('..', import.meta.url))
   const code = `
     const { buildApp } = await import('./src/app.js')
@@ -182,7 +156,7 @@ test('without a configured key the route is closed with 503', () => {
     const response = await app.inject({
       method: 'POST',
       url: '/api/ingest/news',
-      headers: { 'content-type': 'application/json', 'x-ingest-key': 'anything' },
+      headers: { 'content-type': 'application/json', 'x-ingest-key': 'anything-anything' },
       remoteAddress: '203.0.113.152',
       payload: { title: 'بدون کلید', categorySlug: 'x' },
     })
@@ -199,38 +173,4 @@ test('without a configured key the route is closed with 503', () => {
   assert.equal(result.status, 0, result.stderr)
   const line = result.stdout.trim().split('\n').filter((row) => row.startsWith('STATUS=')).at(-1)
   assert.equal(line, 'STATUS=503', result.stdout)
-})
-
-test('an explicit slug already used by another article is refused', async () => {
-  const slug = `ingest-dup-${runId}`
-  const first = await api('POST', '/api/ingest/news', {
-    body: payload({ slug, sourceUrl: `https://example.test/${runId}/dup-a` }),
-  })
-  assert.equal(first.status, 201, JSON.stringify(first.body))
-  createdNews.push(first.body.id)
-  assert.equal(first.body.slug, slug)
-
-  const second = await api('POST', '/api/ingest/news', {
-    body: payload({
-      slug,
-      title: `Ingest ${runId} خبر تکراری`,
-      sourceUrl: `https://example.test/${runId}/dup-b`,
-    }),
-  })
-  assert.equal(second.status, 422, JSON.stringify(second.body))
-  assert.ok(second.body.fields?.slug, JSON.stringify(second.body))
-})
-
-test('an ingest without a body field stores an empty text and estimates reading time', async () => {
-  const created = await api('POST', '/api/ingest/news', {
-    body: payload({ body: undefined, readingTime: undefined, title: `Ingest ${runId} بدون متن` }),
-  })
-  assert.equal(created.status, 201, JSON.stringify(created.body))
-  createdNews.push(created.body.id)
-
-  const { rows } = await query('SELECT body, reading_time_minutes FROM news_articles WHERE id = $1', [
-    created.body.id,
-  ])
-  assert.equal(rows[0].body, '')
-  assert.equal(rows[0].reading_time_minutes, 1)
 })

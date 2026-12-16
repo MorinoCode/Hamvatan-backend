@@ -49,6 +49,7 @@ const jobEditSchema = z.object({
   employmentType: z.enum(Object.keys(EMPLOYMENT_TYPES), { error: 'نوع همکاری معتبر نیست' }),
   companyName: boundedText(2, 120, 'نام کارفرما'),
   contactEmail: emailField,
+  contactPhone: phoneField,
   applyUrl: optionalHttpUrl(2048, 'نشانی درخواست'),
   salaryMin: moneyField,
   salaryMax: moneyField,
@@ -97,7 +98,7 @@ export async function loadManagedRow(kind, token, client = { query }, { forUpdat
     kind === 'job'
       ? await client.query(
           `SELECT j.id, j.title, j.description, j.status, j.created_at, j.expires_at,
-                  j.closed_at, j.renewed_at, j.contact_email, j.company_name,
+                  j.closed_at, j.renewed_at, j.contact_email, j.contact_phone, j.company_name,
                   j.employment_type::text AS employment_type, j.apply_url,
                   j.salary_min, j.salary_max, j.duplicate_of,
                   j.manage_token_expires_at,
@@ -183,6 +184,7 @@ export function managedListingResponse(row, kind) {
             row.employment_type,
           companyName: row.company_name ?? '',
           contactEmail: row.contact_email ?? '',
+          contactPhone: row.contact_phone ?? '',
           applyUrl: row.apply_url ?? '',
           salaryMin: numberOrNull(row.salary_min),
           salaryMax: numberOrNull(row.salary_max),
@@ -304,6 +306,7 @@ export async function editManagedListing(kind, token, body) {
         payload.applyUrl,
         payload.salaryMin,
         payload.salaryMax,
+        payload.contactPhone,
       ] : [
         payload.priceType,
         payload.priceAmount,
@@ -322,7 +325,7 @@ export async function editManagedListing(kind, token, body) {
     const setClause = kind === 'job'
       ? `SET title = $2, description = $3, category_id = $4, location_id = $5,
           employment_type = $6, company_name = $7, contact_email = $8,
-          apply_url = $9, salary_min = $10, salary_max = $11,
+          apply_url = $9, salary_min = $10, salary_max = $11, contact_phone = $12,
           status = 'pending_review', reviewed_at = NULL, reviewed_by = NULL,
           updated_at = now()${expiresAtClause}`
       : `SET title = $2, description = $3, category_id = $4, location_id = $5,

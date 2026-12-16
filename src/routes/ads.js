@@ -106,6 +106,14 @@ async function adsBoard(codes) {
 
   const board = {}
   if (codes) for (const code of codes) board[code] = [] // جایگاه بی‌آگهی هم کلید دارد
+
+  // جایگاهی که مدیر در پنل خاموش کرده `null` می‌گیرد (نه آرایهٔ خالی): سایت با
+  // `null` کل قاب را پنهان می‌کند، ولی با `[]` جای‌خالی «اینجا جای تبلیغ شماست» را نشان می‌دهد.
+  const { rows: inactive } = await query(
+    'SELECT code FROM ad_placements WHERE NOT is_active AND ($1::text[] IS NULL OR code = ANY($1::text[]))',
+    [codes],
+  )
+  for (const row of inactive) board[row.code] = null
   for (const row of rows) {
     const bucket = (board[row.placement_code] ??= [])
     // rn محدودیت max_items را در SQL تضمین کرده؛ باز هم بررسی می‌کنیم برای اطمینان
@@ -327,7 +335,7 @@ export async function adsRoutes(app) {
       return board
     }
     const limited = Object.fromEntries(
-      Object.entries(board).map(([code, ads]) => [code, ads.slice(0, requestedLimit)]),
+      Object.entries(board).map(([code, ads]) => [code, ads ? ads.slice(0, requestedLimit) : null]),
     )
     reply.header('ETag', `"${createHash('sha256').update(JSON.stringify(limited)).digest('hex').slice(0, 32)}"`)
     return limited

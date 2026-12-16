@@ -141,3 +141,27 @@ test('جایگاه ناشناخته در مسیر تک‌جایگاهی هنوز
   const response = await app.inject({ method: 'GET', url: '/api/ads?placement=board-test-missing' })
   assert.equal(response.statusCode, 404)
 })
+
+test('جایگاه خاموش‌شده در پنل null می‌گیرد تا سایت قابش را کامل پنهان کند', async () => {
+  await query('UPDATE ad_placements SET is_active = false WHERE code = $1', [codeB])
+  try {
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/ads?placements=${codeA},${codeB},board-test-missing`,
+    })
+    assert.equal(response.statusCode, 200, response.body)
+    const board = response.json()
+    assert.equal(board[codeB], null, 'جایگاه خاموش null است، نه آرایهٔ خالی')
+    assert.equal(board[codeA].length, 1)
+    assert.deepEqual(board['board-test-missing'], [])
+
+    const limited = await app.inject({ method: 'GET', url: `/api/ads?placements=${codeB}&limit=1` })
+    assert.equal(limited.statusCode, 200, limited.body)
+    assert.equal(limited.json()[codeB], null)
+
+    const all = await app.inject({ method: 'GET', url: '/api/ads' })
+    assert.equal(all.json()[codeB], null)
+  } finally {
+    await query('UPDATE ad_placements SET is_active = true WHERE code = $1', [codeB])
+  }
+})

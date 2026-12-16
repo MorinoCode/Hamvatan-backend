@@ -11,6 +11,7 @@ import { reportGuard } from '../lib/reportGuard.js'
 import { ctrPercent } from '../lib/adMetrics.js'
 import { loadContentReport, resolveContentReport } from '../lib/contentReports.js'
 import { assertAdminScope } from '../lib/adminPolicy.js'
+import { newsReviewRoutes } from './adminNewsReview.js'
 import {
   listOutboxNotifications,
   outboxSummary,
@@ -996,7 +997,7 @@ const LISTING_SELECT = `
     LEFT JOIN locations l ON l.id = a.location_id
   UNION ALL
   SELECT 'job', j.id, j.title, j.description, j.status, j.created_at,
-         NULL::text, j.contact_email, NULL::text,
+         NULL::text, j.contact_email, j.contact_phone,
          NULL::numeric, NULL::text,
          j.duplicate_of, j.review_note, j.rejection_reason, j.reviewed_at,
          j.published_at, j.expires_at,
@@ -1192,20 +1193,25 @@ async function assertBusinessReferences({ categoryId, cityId }) {
 
 // --- اخبار (همان ردیفی که /api/news از ویو published_news می‌خواند) ---------
 
-const NEWS_STATUSES = ['draft', 'published', 'archived']
+// pending/rejected: صف بازبینی خبرهای ابزار خودکار (migration 051).
+const NEWS_STATUSES = ['draft', 'pending', 'published', 'rejected', 'archived']
 
 const NEWS_SELECT = `
   a.id, a.slug, a.title, a.summary, a.title_sv, a.excerpt_sv, a.body_sv, a.body, a.source_url,
   a.cover_image_url, a.image_alt,
   a.reading_time_minutes, a.status, a.published_at, a.created_at, a.updated_at,
   c.slug AS category_slug, c.name_fa AS category_name,
-  s.slug AS source_slug, s.name AS source_name
+  s.slug AS source_slug, s.name AS source_name,
+  a.external_id, a.source_name AS ingest_source_name, a.original_language, a.original_title,
+  a.original_published_at, a.image_credit, a.review_note, a.reviewed_at,
+  ic.name AS ingest_client_name
 `
 
 const NEWS_FROM = `
   FROM news_articles a
   JOIN news_categories c ON c.id = a.category_id
   LEFT JOIN news_sources s ON s.id = a.source_id
+  LEFT JOIN news_ingest_clients ic ON ic.id = a.ingest_client_id
 `
 
 // «نسخهٔ سوئدی کامل» همان قاعدهٔ newsLocale/SSR/نقشهٔ سایت: هم تیتر و هم خلاصهٔ
@@ -1389,7 +1395,7 @@ const JOB_SALARY_PERIODS = ['hour', 'month', 'year', 'total']
 const JOB_SELECT = `
   j.id, j.slug, j.title, j.description, j.employment_type, j.is_remote,
   j.salary_min, j.salary_max, j.salary_currency, j.salary_period,
-  j.company_name, j.contact_email, j.apply_url, j.status,
+  j.company_name, j.contact_email, j.contact_phone, j.apply_url, j.status,
   j.published_at, j.expires_at, j.created_at, j.updated_at,
   c.slug AS category_slug, c.name_fa AS category_name,
   l.slug AS city_slug, l.name_fa AS city_name
@@ -1709,6 +1715,9 @@ export async function adminRoutes(app) {
   app.addHook('preHandler', requireRole('admin', 'moderator', 'finance'))
   app.addHook('preHandler', async (request) => assertAdminScope(request))
 
+  // صف بازبینی خبرهای خودکار و کلیدهای ابزار دریافت خبر (فقط admin).
+  await newsReviewRoutes(app, { loadNews, loadNewsRow, assertNewsPublishable, assertNewsImageAlt })
+
   app.get('/stats', async () => {
     const { rows } = await query(
       `SELECT
@@ -1721,7 +1730,13 @@ export async function adminRoutes(app) {
          (SELECT count(*) FROM advertisers)::int AS advertisers,
          (SELECT count(*) FROM ad_campaigns WHERE status = 'active')::int AS active_campaigns,
          (SELECT count(*) FROM ad_impressions WHERE occurred_at >= now() - interval '30 days')::int AS impressions_30d,
-         (SELECT count(*) FROM ad_clicks WHERE occurred_at >= now() - interval '30 days')::int AS clicks_30d`,
+         (SELECT count(*) FROM ad_clicks WHERE occurred_at >= now() - interval '30 days')::int AS clicks_30d,
+         (SELECT count(*) FROM ad_requests WHERE status IN ('pending', 'needs_info'))::int AS open_ad_requests,
+         ((SELECT count(*) FROM job_ads WHERE status = 'pending_review')
+           + (SELECT count(*) FROM classified_ads WHERE status = 'pending_review'))::int AS pending_listings,
+         (SELECT count(*) FROM content_reports WHERE status = 'open')::int AS open_reports,
+         (SELECT count(*) FROM news_articles WHERE status = 'pending')::int AS pending_news,
+         (SELECT count(*) FROM notification_outbox WHERE status = 'failed')::int AS failed_emails`,
     )
     const row = rows[0]
 
@@ -1765,6 +1780,15 @@ export async function adminRoutes(app) {
         clicks30d: clicks,
         // نرخ کلیک؛ با صفر نمایش، تقسیم بر صفر نمی‌کنیم.
         ctr: ctrPercent(impressions, clicks),
+      },
+      // کارهای منتظر تصمیم؛ داشبورد و منوی کنار از همین شمارش‌ها نشان «نیاز به رسیدگی» می‌سازند.
+      attention: {
+        adRequests: Number(row.open_ad_requests),
+        listings: Number(row.pending_listings),
+        contentReports: Number(row.open_reports),
+        // خبرهای ابزار خودکار که منتظر تأیید/رد هستند.
+        pendingNews: Number(row.pending_news),
+        failedEmails: Number(row.failed_emails),
       },
       placements: placementRows.map(toAdminPlacement),
     }

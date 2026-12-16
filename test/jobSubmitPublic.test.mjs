@@ -163,6 +163,59 @@ test('admin approval publishes the submitted job in the public list', async () =
   assert.equal(status.body.status, 'active')
 })
 
+test('an optional phone is normalized, shown on the job page and editable with the token', async () => {
+  const title = `موقعیت با تلفن ${runId}`
+  const created = await api('POST', '/jobs', {
+    body: submission({ title, contactPhone: '070-123 45 67' }),
+    remoteAddress: '203.0.113.155',
+  })
+  assert.equal(created.status, 201, JSON.stringify(created.body))
+
+  const { rows } = await query('SELECT contact_phone FROM job_ads WHERE public_token = $1', [
+    created.body.statusToken,
+  ])
+  assert.equal(rows[0].contact_phone, '+46701234567', 'شماره به E.164 ذخیره شد')
+
+  const approved = await api('POST', `/admin/listings/job/${created.body.id}/approve`, {
+    body: { durationDays: 30 },
+    cookie: adminCookie,
+    remoteAddress: '203.0.113.155',
+  })
+  assert.equal(approved.status, 200, JSON.stringify(approved.body))
+
+  const listed = await api('GET', '/api/jobs?limit=50')
+  const item = listed.body.items.find((entry) => entry.title === title)
+  assert.ok(item)
+  assert.equal(item.contactPhone, undefined, 'فهرست شمارهٔ تماس را برنمی‌گرداند')
+
+  const detail = await api('GET', `/api/jobs/${item.slug}`)
+  assert.equal(detail.body.contactPhone, '+46701234567')
+  assert.equal(detail.body.contactEmail, CONTACT_EMAIL)
+
+  const status = await api('GET', `/api/jobs/status/${created.body.statusToken}`)
+  assert.equal(status.body.content.contactPhone, '+46701234567')
+
+  const edited = await api('PATCH', `/api/jobs/status/${created.body.statusToken}`, {
+    body: { ...status.body.content, contactPhone: '' },
+    remoteAddress: '203.0.113.155',
+  })
+  assert.equal(edited.status, 200, JSON.stringify(edited.body))
+  assert.equal(edited.body.content.contactPhone, '', 'تلفن با ویرایش حذف می‌شود')
+
+  const withoutPhone = await api('POST', '/jobs', {
+    body: submission({ title: `بدون تلفن ${runId}` }),
+    remoteAddress: '203.0.113.156',
+  })
+  assert.equal(withoutPhone.status, 201, 'تلفن اختیاری است')
+
+  const badPhone = await api('POST', '/jobs', {
+    body: submission({ title: `تلفن نامعتبر ${runId}`, contactPhone: '12' }),
+    remoteAddress: '203.0.113.157',
+  })
+  assert.equal(badPhone.status, 422)
+  assert.ok(badPhone.body.fields.contactPhone)
+})
+
 test('guest submissions validate fields with field-level errors', async () => {
   const badSalary = await api('POST', '/jobs', {
     body: submission({ salaryMin: 50000, salaryMax: 100 }),

@@ -5,27 +5,30 @@ import { pool, query } from '../db/pool.js'
 import { recordAudit } from '../lib/audit.js'
 import { HttpError } from '../lib/httpError.js'
 import { parseBody, SLUG_PATTERN } from '../lib/queryParams.js'
+import { CoverImageError, ingestCoverImage } from '../lib/ingestImage.js'
 import { sanitizeHttpUrl, sanitizePlainText } from '../lib/sanitize.js'
 
-// دریافت خبر از ایجنت خبرخوان/مترجم. ایجنت خبر منبع را می‌خواند، به فارسی
-// ترجمه می‌کند و همین‌جا POST می‌کند؛ ردیف در news_articles ذخیره می‌شود و
-// چون status='published' است، بلافاصله در ویو published_news و در نتیجه در
-// /api/news و صفحه‌های سایت دیده می‌شود.
+// دریافت خبر از ابزار خبرخوان/مترجم (v2). ابزار خبر منبع را می‌خواند، به فارسی
+// ترجمه می‌کند و همین‌جا POST می‌کند. خبر با وضعیت «در انتظار بازبینی»
+// (pending) ذخیره می‌شود و فقط پس از تأیید مدیر در پنل منتشر می‌شود؛ مگر
+// auto-publish همان ابزار روشن باشد.
 //
 // چرا مسیر جدا از /api/admin/news: مسیر پنل به کوکی نشست، نقش مدیریتی و هدر
-// ضد CSRF (و در تولید 2FA) وابسته است و برای ماشین شکننده است. اینجا فقط یک
-// کلید ثابت در هدر X-Ingest-Key بررسی می‌شود و بدون کلید، مسیر با ۵۰۳ بسته
-// است تا هرگز ناخواسته باز نشود.
+// ضد CSRF (و در تولید 2FA) وابسته است و برای ماشین شکننده است. اینجا هر ابزار
+// کلید خودش را در هدر X-Ingest-Key می‌فرستد (جدول news_ingest_clients، فقط
+// hash). کلید env (NEWS_INGEST_KEY) پشتیبان است؛ بدون هیچ کلیدی مسیر با ۵۰۳
+// بسته است تا هرگز ناخواسته باز نشود.
+//
+// ضدتکرار: (ابزار، externalId). کاور از نشانی منبع دانلود، به WebP تبدیل و در
+// R2/S3 یا دیسک ذخیره می‌شود (lib/ingestImage.js).
 
 const INGEST_HEADER = 'x-ingest-key'
 const MAX_BODY_CHARS = 20_000
 // میانگین خواندن فارسی؛ اگر ایجنت عدد ندهد از همین تخمین استفاده می‌شود.
 const WORDS_PER_MINUTE = 200
 
-// همان قاعدهٔ کاور پنل: یا فایل آپلودشدهٔ خودمان یا نشانی http(s).
-const UPLOADED_IMAGE_PATH =
-  /^\/api\/media\/news\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpg|jpeg|webp)$/i
-const isImageUrl = (value) => /^https?:\/\/[^\s]+$/i.test(value) || UPLOADED_IMAGE_PATH.test(value)
+// کاور فقط نشانی http(s) بیرونی است؛ سرور خودش دانلود و ذخیره‌اش می‌کند.
+const isImageUrl = (value) => /^https?:\/\/[^\s]+$/i.test(value)
 
 function unprocessable(fields) {
   return new HttpError(422, 'اطلاعات ارسالی معتبر نیست', { code: 'validation_failed', fields })
@@ -51,15 +54,6 @@ const textField = (max, min = 0) =>
 // optional باید قبل از transform بیاید تا کلید غایب اصلاً اعتبارسنجی نشود.
 const optionalTextField = (max, min = 0) => textField(max, min).optional()
 
-const slugField = z
-  .string()
-  .nullish()
-  .transform((value) => (value ? sanitizePlainText(String(value)).toLowerCase() : null))
-  .refine(
-    (value) => value === null || (value.length <= 120 && SLUG_PATTERN.test(value)),
-    'شناسه فقط با حروف لاتین کوچک، عدد و خط تیره مجاز است',
-  )
-
 const sourceUrlField = z
   .string()
   .nullish()
@@ -76,7 +70,7 @@ const coverImageUrlField = z
   .transform((value) => (value ? sanitizeHttpUrl(value) : ''))
   .refine(
     (value) => value === '' || (value.length <= 2048 && isImageUrl(value)),
-    'نشانی تصویر باید با http:// یا https:// شروع شود یا فایل آپلودشده باشد',
+    'نشانی تصویر باید با http:// یا https:// شروع شود',
   )
   .transform((value) => (value === '' ? null : value))
 
@@ -97,8 +91,13 @@ const readingTimeField = z
   )
 
 const ingestSchema = z.object({
+  // شناسهٔ یکتای خبر نزد ابزار فرستنده؛ کلید ضدتکرار v2.
+  externalId: z
+    .string({ error: 'شناسهٔ خبر (externalId) را بفرستید' })
+    .transform((value) => sanitizePlainText(value))
+    .refine((value) => value.length >= 1, 'شناسهٔ خبر (externalId) را بفرستید')
+    .refine((value) => value.length <= 200, 'حداکثر ۲۰۰ نویسه مجاز است'),
   title: textField(200, 5),
-  slug: slugField,
   categorySlug: z
     .string({ error: 'دسته خبر را انتخاب کنید' })
     .trim()
@@ -107,24 +106,22 @@ const ingestSchema = z.object({
     .string()
     .nullish()
     .transform((value) => (value ? sanitizePlainText(String(value)).toLowerCase() : null)),
+  sourceName: optionalTextField(120),
   sourceUrl: sourceUrlField,
-  summary: optionalTextField(500),
-  body: optionalTextField(MAX_BODY_CHARS),
+  summary: textField(500, 1),
+  body: textField(MAX_BODY_CHARS, 1),
+  originalLanguage: z
+    .string({ error: 'زبان اصلی خبر (originalLanguage) را بفرستید' })
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z]{2}$/, 'زبان اصلی باید کد دوحرفی ISO 639-1 باشد (مثل sv)'),
+  originalTitle: optionalTextField(300),
+  originalPublishedAt: publishedAtField,
   readingTime: readingTimeField,
   coverImageUrl: coverImageUrlField,
   imageAlt: optionalTextField(200),
-  status: z.enum(['draft', 'published']).default('published'),
-  publishedAt: publishedAtField,
+  imageCredit: optionalTextField(200),
 })
-
-/** انتشار بدون خلاصه/متن یعنی کارت و صفحهٔ خالی؛ همان‌جا رد می‌شود. */
-function assertPublishable({ status, summary, body }) {
-  if (status !== 'published') return
-  const fields = {}
-  if (!summary) fields.summary = 'برای انتشار، خلاصه خبر را وارد کنید'
-  if (!body) fields.body = 'برای انتشار، متن خبر را وارد کنید'
-  if (Object.keys(fields).length) throw unprocessable(fields)
-}
 
 /** کاور بدون متن جانشین، تصویری است که صفحه‌خوان نمی‌تواند توصیفش کند. */
 function assertImageAlt({ coverImageUrl, imageAlt }) {
@@ -179,7 +176,74 @@ function estimateReadingMinutes(body) {
   return Math.min(120, Math.max(1, Math.round(words / WORDS_PER_MINUTE)))
 }
 
+/** کلید ابزار → { clientId, name, autoPublish }؛ کلید env همان ابزار پشتیبان است (clientId=null). */
+async function authenticate(request) {
+  const provided = request.headers[INGEST_HEADER]
+  const envKey = config.ingest.key
+
+  if (typeof provided === 'string' && provided.length >= 16) {
+    const hash = hashIngestKey(provided)
+    const { rows } = await query(
+      `UPDATE news_ingest_clients
+          SET last_used_at = now()
+        WHERE key_hash = $1 AND is_active
+        RETURNING id, name, auto_publish`,
+      [hash],
+    )
+    if (rows[0]) return { clientId: rows[0].id, name: rows[0].name, autoPublish: rows[0].auto_publish }
+  }
+
+  if (envKey && keyMatches(provided, envKey)) {
+    return { clientId: null, name: 'env', autoPublish: config.ingest.envAutoPublish }
+  }
+
+  // هیچ کلیدی هرگز تعریف نشده: مسیر بسته است (نه «کلید غلط»)؛ کلید باطل‌شده ۴۰۱ است.
+  if (!envKey) {
+    const { rows } = await query('SELECT 1 FROM news_ingest_clients LIMIT 1')
+    if (!rows.length) {
+      throw new HttpError(503, 'دریافت خبر از ایجنت روی این سرور تنظیم نشده است', {
+        code: 'ingest_disabled',
+      })
+    }
+  }
+  throw new HttpError(401, 'کلید دریافت خبر نامعتبر است', { code: 'unauthorized' })
+}
+
+/** کلید خام هرگز ذخیره نمی‌شود؛ فقط sha256 آن. */
+export function hashIngestKey(key) {
+  return createHash('sha256').update(String(key)).digest('hex')
+}
+
+function toIngestResult(row, created) {
+  const result = {
+    id: String(row.id),
+    externalId: row.external_id,
+    status: row.status,
+    created,
+  }
+  if (row.status === 'published' && row.slug) result.url = `/news/${row.slug}`
+  if (row.status === 'rejected' && row.review_note) result.rejectReason = row.review_note
+  return result
+}
+
+const RESULT_COLUMNS = 'id, slug, status, external_id, review_note'
+
+async function findExisting(runner, clientId, externalId) {
+  const { rows } = await runner(
+    `SELECT ${RESULT_COLUMNS} FROM news_articles
+      WHERE ingest_client_id IS NOT DISTINCT FROM $1 AND external_id = $2
+      LIMIT 1`,
+    [clientId, externalId],
+  )
+  return rows[0] ?? null
+}
+
 export async function newsIngestRoutes(app) {
+  // پاسخ به کلید ابزار وابسته است؛ هیچ لایهٔ کشی (پروکسی SSR، CDN) نگهش ندارد.
+  app.addHook('onSend', async (_request, reply) => {
+    reply.header('Cache-Control', 'no-store')
+  })
+
   app.post(
     '/news',
     {
@@ -188,104 +252,99 @@ export async function newsIngestRoutes(app) {
       config: { rateLimit: config.ingest.rateLimit },
     },
     async (request, reply) => {
-      if (!config.ingest.key) {
-        throw new HttpError(503, 'دریافت خبر از ایجنت روی این سرور تنظیم نشده است', {
-          code: 'ingest_disabled',
-        })
-      }
-      if (!keyMatches(request.headers[INGEST_HEADER], config.ingest.key)) {
-        throw new HttpError(401, 'کلید دریافت خبر نامعتبر است', { code: 'unauthorized' })
-      }
+      const client = await authenticate(request)
 
       const data = parseBody(ingestSchema, request.body)
-      const body = data.body ?? ''
-      assertPublishable({ ...data, body })
+      const fields = {}
+      if (!data.sourceUrl) fields.sourceUrl = 'نشانی خبر اصلی (sourceUrl) را بفرستید'
+      if (!data.sourceName && !data.sourceSlug) fields.sourceName = 'نام منبع خبر (sourceName) را بفرستید'
+      if (Object.keys(fields).length) throw unprocessable(fields)
       assertImageAlt(data)
 
-      // مسیر سریع تکرار: پیش از تولید/بررسی اسلاگ، همان نشانی را می‌بینیم تا
-      // retry ایجنت با همان slug به خطای «نشانی تکراری» نخورد.
-      if (data.sourceUrl) {
-        const { rows } = await query(
-          'SELECT id, slug, status FROM news_articles WHERE source_url = $1 LIMIT 1',
-          [data.sourceUrl],
-        )
-        if (rows[0]) return reply.code(200).send({ ...rows[0], created: false })
-      }
+      // مسیر سریع تکرار: retry ابزار پیش از دانلود تصویر همین‌جا جواب می‌گیرد.
+      const existing = await findExisting(query, client.clientId, data.externalId)
+      if (existing) return reply.code(200).send(toIngestResult(existing, false))
 
       const categoryId = await categoryIdOf(data.categorySlug)
       const sourceId = await sourceIdOf(data.sourceSlug)
 
-      let slug
-      if (data.slug) {
-        const { rows } = await query('SELECT 1 FROM news_articles WHERE slug = $1 LIMIT 1', [data.slug])
-        if (rows.length) throw unprocessable({ slug: 'این نشانی قبلاً برای خبر دیگری ثبت شده است' })
-        slug = data.slug
-      } else {
-        slug = await uniqueSlug(slugify(data.title))
+      // کاور: دانلود، WebP، ذخیره در R2/S3 (یا دیسک). خطای تصویر خبر را رد نمی‌کند؛
+      // خبر بدون کاور ذخیره می‌شود و هشدار برمی‌گردد تا مدیر کاور بگذارد.
+      const warnings = {}
+      let coverImageUrl = null
+      if (data.coverImageUrl) {
+        try {
+          coverImageUrl = (await ingestCoverImage(data.coverImageUrl)).url
+        } catch (error) {
+          request.log.warn({ err: error, externalId: data.externalId }, 'ingest cover image failed')
+          warnings.coverImageUrl =
+            error instanceof CoverImageError ? error.message : 'پردازش تصویر ناموفق بود؛ خبر بدون کاور ذخیره شد'
+        }
       }
 
-      // خبر منتشرشده بدون تاریخ در ویو عمومی دیده نمی‌شود؛ تاریخ همین لحظه.
-      const publishedAt =
-        data.status === 'published'
-          ? (data.publishedAt ?? new Date().toISOString())
-          : (data.publishedAt ?? null)
+      const status = client.autoPublish ? 'published' : 'pending'
+      const publishedAt = status === 'published' ? new Date().toISOString() : null
+      const body = data.body
       const readingTime = data.readingTime ?? estimateReadingMinutes(body)
+      const slug = await uniqueSlug(slugify(data.title))
 
-      // ارسال دوبارهٔ همان خبر (retry ایجنت، اجرای دوبارهٔ زمان‌بندی) نباید ردیف
-      // تکراری بسازد. source_url کلید طبیعی است ولی ایندکس یکتا ندارد، چون پنل
-      // عمداً می‌تواند دو خبر با یک نشانی منبع بسازد؛ پس بررسی و درج در یک
-      // تراکنش با قفل مشورتی روی همان نشانی انجام می‌شود (دو درخواست هم‌زمان
-      // یکی پس از دیگری بررسی می‌شوند، نه هر دو با هم).
-      const client = await pool.connect()
+      // دو درخواست هم‌زمان با یک externalId: قفل مشورتی، سپس بررسی و درج در یک تراکنش.
+      const db = await pool.connect()
       let created
       try {
-        await client.query('BEGIN')
-        if (data.sourceUrl) {
-          await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-            `news-ingest:${data.sourceUrl}`,
-          ])
-          const { rows: existing } = await client.query(
-            'SELECT id, slug, status FROM news_articles WHERE source_url = $1 LIMIT 1',
-            [data.sourceUrl],
-          )
-          if (existing[0]) {
-            await client.query('COMMIT')
-            return reply.code(200).send({ ...existing[0], created: false })
-          }
+        await db.query('BEGIN')
+        await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `news-ingest:${client.clientId ?? 'env'}:${data.externalId}`,
+        ])
+        const again = await findExisting(db.query.bind(db), client.clientId, data.externalId)
+        if (again) {
+          await db.query('COMMIT')
+          return reply.code(200).send(toIngestResult(again, false))
         }
 
-        const { rows } = await client.query(
+        const { rows } = await db.query(
           `INSERT INTO news_articles
              (slug, category_id, source_id, source_url, title, summary, body,
-              reading_time_minutes, status, published_at, cover_image_url, image_alt)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-           RETURNING id, slug, status`,
+              reading_time_minutes, status, published_at, cover_image_url, image_alt,
+              ingest_client_id, external_id, source_name, original_language, original_title,
+              original_published_at, image_credit)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+           RETURNING ${RESULT_COLUMNS}`,
           [
             slug,
             categoryId,
             sourceId,
             data.sourceUrl,
             data.title,
-            data.summary || null,
+            data.summary,
             body,
             readingTime,
-            data.status,
+            status,
             publishedAt,
-            data.coverImageUrl,
-            data.imageAlt || null,
+            coverImageUrl,
+            coverImageUrl ? data.imageAlt || null : null,
+            client.clientId,
+            data.externalId,
+            data.sourceName || null,
+            data.originalLanguage,
+            data.originalTitle || null,
+            data.originalPublishedAt,
+            coverImageUrl ? data.imageCredit || null : null,
           ],
         )
         created = rows[0]
-        await client.query('COMMIT')
+        await db.query('COMMIT')
       } catch (error) {
-        await client.query('ROLLBACK').catch(() => {})
-        // دو درخواست هم‌زمان با یک اسلاگ: به‌جای ۵۰۰، خطای فیلد برگردان.
+        await db.query('ROLLBACK').catch(() => {})
+        // برخورد هم‌زمان اسلاگ: به‌جای ۵۰۰، خطای قابل تکرار.
         if (error?.code === '23505') {
-          throw unprocessable({ slug: 'این نشانی همین حالا برای خبر دیگری ثبت شد؛ دوباره تلاش کنید' })
+          throw new HttpError(409, 'خبر هم‌زمان در حال ثبت است؛ چند ثانیه بعد دوباره بفرستید', {
+            code: 'conflict',
+          })
         }
         throw error
       } finally {
-        client.release()
+        db.release()
       }
 
       await recordAudit({
@@ -297,11 +356,28 @@ export async function newsIngestRoutes(app) {
           slug: created.slug,
           title: data.title,
           status: created.status,
+          externalId: data.externalId,
+          client: client.name,
           sourceUrl: data.sourceUrl,
         },
       })
 
-      return reply.code(201).send({ ...created, created: true })
+      const result = toIngestResult(created, true)
+      if (Object.keys(warnings).length) result.warnings = warnings
+      return reply.code(status === 'published' ? 201 : 202).send(result)
+    },
+  )
+
+  // ابزار وضعیت خبر خودش را می‌پرسد (منتظر / منتشرشده / ردشده).
+  app.get(
+    '/news/:externalId',
+    { config: { rateLimit: config.ingest.rateLimit } },
+    async (request) => {
+      const client = await authenticate(request)
+      const externalId = sanitizePlainText(String(request.params.externalId ?? ''))
+      const row = externalId ? await findExisting(query, client.clientId, externalId) : null
+      if (!row) throw new HttpError(404, 'خبری با این شناسه پیدا نشد', { code: 'not_found' })
+      return toIngestResult(row, false)
     },
   )
 }

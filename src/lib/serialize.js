@@ -152,6 +152,20 @@ export function toAdminNews(row) {
     publishedAt: toIso(row.published_at),
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
+    // خبرِ ابزار خودکار: فرستنده و اطلاعات اصل خبر برای بازبینی ترجمه.
+    ingest: row.external_id
+      ? {
+          clientName: row.ingest_client_name ?? null,
+          externalId: row.external_id,
+          sourceName: row.ingest_source_name ?? null,
+          originalLanguage: row.original_language ?? null,
+          originalTitle: row.original_title ?? null,
+          originalPublishedAt: toIso(row.original_published_at),
+          imageCredit: row.image_credit ?? null,
+        }
+      : null,
+    reviewNote: row.review_note ?? null,
+    reviewedAt: toIso(row.reviewed_at),
   }
 }
 
@@ -214,6 +228,7 @@ export function toJobItem(row, { withContact = false, withDescription = false } 
   if (withContact) {
     if (row.apply_url) item.applyUrl = row.apply_url
     if (row.contact_email) item.contactEmail = row.contact_email
+    if (row.contact_phone) item.contactPhone = row.contact_phone
   }
 
   // فقط جزئیات: مهلت درخواست، لوگوی کارفرما و حقوق خام. JSON-LD برای
@@ -255,6 +270,7 @@ export function toAdminJob(row) {
     salaryCurrency: row.salary_currency ?? 'SEK',
     salaryPeriod: row.salary_period ?? null,
     contactEmail: row.contact_email ?? '',
+    contactPhone: row.contact_phone ?? '',
     applyUrl: row.apply_url ?? '',
     status: row.status,
     publishedAt: toIso(row.published_at),

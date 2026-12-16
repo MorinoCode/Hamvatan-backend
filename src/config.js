@@ -164,12 +164,37 @@ export const config = {
 
   // دریافت خبر از ایجنت خبرخوان/مترجم (بدون نشست پنل): کلید ثابت در هدر
   // X-Ingest-Key. بدون کلید، مسیر /api/ingest/news با ۵۰۳ بسته است.
+  // از v2 هر ابزار کلید جدای خودش را از پنل (جدول news_ingest_clients) می‌گیرد؛
+  // NEWS_INGEST_KEY فقط کلید قدیمی/پشتیبان است. خبر دریافتی پیش‌فرض «در انتظار
+  // بازبینی» است مگر auto-publish ابزار روشن باشد.
   ingest: {
     key: process.env.NEWS_INGEST_KEY ?? '',
+    // کلید env هم مثل یک ابزار است؛ پیش‌فرض بدون انتشار خودکار.
+    envAutoPublish: bool(process.env.NEWS_INGEST_AUTO_PUBLISH, false),
     rateLimit: {
       max: int(process.env.NEWS_INGEST_RATE_MAX, 60),
       timeWindow: process.env.NEWS_INGEST_RATE_WINDOW ?? '1 minute',
     },
+    // کاور خبر از نشانی منبع دانلود، به WebP تبدیل و در فضای ذخیره‌سازی
+    // (R2/S3 یا دیسک محلی) گذاشته می‌شود؛ لینک نهایی در دیتابیس می‌نشیند.
+    image: {
+      maxBytes: int(process.env.NEWS_INGEST_IMAGE_MAX_BYTES, 10 * 1024 * 1024),
+      timeoutMs: int(process.env.NEWS_INGEST_IMAGE_TIMEOUT_MS, 15_000),
+      maxWidth: int(process.env.NEWS_INGEST_IMAGE_MAX_WIDTH, 1600),
+      quality: int(process.env.NEWS_INGEST_IMAGE_QUALITY, 80),
+    },
+  },
+
+  // فضای ذخیرهٔ تصویر بیرونی، سازگار با S3 (پیشنهاد: Cloudflare R2، ۱۰GB رایگان
+  // و بدون هزینهٔ خروجی). اگر تنظیم نشود تصویر روی دیسک همین سرور می‌ماند.
+  objectStorage: {
+    endpoint: (process.env.S3_ENDPOINT ?? '').replace(/\/+$/, ''),
+    region: process.env.S3_REGION || 'auto',
+    bucket: process.env.S3_BUCKET ?? '',
+    accessKeyId: process.env.S3_ACCESS_KEY_ID ?? '',
+    secretAccessKey: process.env.S3_SECRET_ACCESS_KEY ?? '',
+    // نشانی عمومی باکت (دامنهٔ اختصاصی مثل https://media.hamvatan.se).
+    publicBaseUrl: (process.env.S3_PUBLIC_BASE_URL ?? '').replace(/\/+$/, ''),
   },
 
   auth: {

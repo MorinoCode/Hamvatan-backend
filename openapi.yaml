@@ -402,6 +402,11 @@ components:
         contactEmail:
           type: string
           format: email
+        contactPhone:
+          type: string
+          nullable: true
+          maxLength: 40
+          description: اختیاری؛ به E.164 (+46…) نرمال می‌شود
         applyUrl:
           type: string
           format: uri

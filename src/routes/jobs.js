@@ -34,6 +34,7 @@ import {
   newListingSlug,
   optionalHttpUrl,
   optionalSlugField,
+  phoneField,
   slugField,
 } from '../lib/listingSubmission.js'
 
@@ -48,7 +49,7 @@ const COLUMNS = (description) => `
   j.id, j.slug, j.title, ${description} AS description, j.employment_type,
   j.salary_min, j.salary_max, j.salary_currency, j.salary_period,
   j.published_at, j.expires_at, j.company_display_name, j.company_logo_url,
-  j.apply_url, j.contact_email,
+  j.apply_url, j.contact_email, j.contact_phone,
   c.slug AS category_slug, l.slug AS city_slug,
   COALESCE((
     SELECT json_agg(lang.name_fa ORDER BY lang.name_fa)
@@ -80,6 +81,7 @@ const submissionSchema = z.object({
   employmentType: z.enum(Object.keys(EMPLOYMENT_TYPES), { error: 'نوع همکاری معتبر نیست' }),
   companyName: boundedText(2, 120, 'نام کارفرما'),
   contactEmail: emailField,
+  contactPhone: phoneField,
   applyUrl: optionalHttpUrl(2048, 'نشانی درخواست'),
   salaryMin: moneyField,
   salaryMax: moneyField,
@@ -252,9 +254,9 @@ export async function jobsRoutes(app) {
         `INSERT INTO job_ads
            (slug, category_id, location_id, title, description, employment_type,
             company_name, contact_email, apply_url, salary_min, salary_max,
-            status, duplicate_of, user_id)
+            status, duplicate_of, user_id, contact_phone)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-                 'pending_review', $12, $13)
+                 'pending_review', $12, $13, $14)
          RETURNING id, slug, status, created_at, public_token`,
         [
           newListingSlug(),
@@ -270,6 +272,7 @@ export async function jobsRoutes(app) {
           data.salaryMax,
           duplicateOf,
           request.authUser?.id ?? null,
+          data.contactPhone,
         ],
       )
 
