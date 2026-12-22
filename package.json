@@ -37,10 +37,12 @@
     "@fastify/multipart": "^10.1.9",
     "@fastify/rate-limit": "^11.2.2",
     "fastify": "^5.12.8",
+    "firebase-admin": "^14.7.0",
     "otpauth": "^9.6.0",
     "pg": "^8.23.1",
     "qrcode": "^1.5.4",
     "sharp": "^0.34.5",
+    "web-push": "^4.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

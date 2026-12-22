@@ -14,7 +14,7 @@ after(async () => {
 
 test('every registered job handler runs against the real database', async () => {
   const jobs = createJobRegistry({ logger: { info() {}, warn() {}, error() {} }, transport: createNoopTransport() })
-  assert.equal(jobs.length, 16)
+  assert.equal(jobs.length, 18)
   assert.equal(new Set(jobs.map((job) => job.name)).size, jobs.length)
   for (const job of jobs) {
     assert.ok(job.intervalMs > 0, job.name)
@@ -29,6 +29,8 @@ test('every registered job handler runs against the real database', async () => 
     'ad_event_dedupe_purge',
     'login_throttle_purge',
     'outbox_dispatch',
+    'push_dispatch',
+    'push_receipt_purge',
     'saved_search_alerts',
     'expiry_sweep',
     'audit_retention',

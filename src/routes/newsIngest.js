@@ -322,7 +322,7 @@ export async function newsIngestRoutes(app) {
             status,
             publishedAt,
             coverImageUrl,
-            coverImageUrl ? data.imageAlt || null : null,
+            coverImageUrl ? data.imageAlt : null,
             client.clientId,
             data.externalId,
             data.sourceName || null,
@@ -374,7 +374,7 @@ export async function newsIngestRoutes(app) {
     { config: { rateLimit: config.ingest.rateLimit } },
     async (request) => {
       const client = await authenticate(request)
-      const externalId = sanitizePlainText(String(request.params.externalId ?? ''))
+      const externalId = sanitizePlainText(String(request.params.externalId))
       const row = externalId ? await findExisting(query, client.clientId, externalId) : null
       if (!row) throw new HttpError(404, 'خبری با این شناسه پیدا نشد', { code: 'not_found' })
       return toIngestResult(row, false)

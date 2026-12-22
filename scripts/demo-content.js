@@ -1,9 +1,10 @@
-import { copyFile, mkdir, stat } from 'node:fs/promises'
-import { readFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import sharp from 'sharp'
 import { config } from '../src/config.js'
 import { closePool, pool } from '../src/db/pool.js'
+import { writeEagerVariants } from '../src/lib/imageVariants.js'
 
 // محتوای نمونه فقط برای محیط توسعه: db/demo-content.sql را اجرا می‌کند.
 // این فایل در db:setup نیست؛ هیچ محتوایی در تولید از این مسیر نمی‌آید.
@@ -22,6 +23,15 @@ const existing = await stat(coverTarget).catch(() => null)
 if (!existing?.isFile()) {
   await copyFile(FEATURED_COVER_SOURCE, coverTarget)
   console.log('✓ کاور نمونه در media کپی شد:', FEATURED_COVER_FILE)
+}
+
+const coverBuffer = await readFile(coverTarget)
+const coverMeta = await sharp(coverBuffer).metadata()
+if (coverMeta.width) {
+  const variants = await writeEagerVariants(coverBuffer, FEATURED_COVER_FILE, coverMeta.width)
+  if (variants.length) {
+    console.log(`✓ ${variants.length} نسخهٔ WebP/AVIF برای کاور نمونه ساخته شد`)
+  }
 }
 
 const sql = await readFile(path.join(projectRoot, 'db', 'demo-content.sql'), 'utf8')

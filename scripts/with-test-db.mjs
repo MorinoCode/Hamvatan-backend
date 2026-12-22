@@ -25,7 +25,12 @@ const REPO_ROOT = path.resolve(BACKEND_DIR, '..')
 const DATA_DIR = path.join(REPO_ROOT, '.pgtest', 'test-data')
 const LOG_PATH = path.join(REPO_ROOT, '.pgtest', 'test-db.log')
 const PORT = Number(process.env.TEST_DB_PORT || 55433)
-const DB_NAME = 'tillsamans_test'
+// TEST_DB_NAME: lets parallel runs use separate databases on the same cluster.
+const DB_NAME = process.env.TEST_DB_NAME || 'tillsamans_test'
+if (!/^[a-z_][a-z0-9_]{0,62}$/.test(DB_NAME)) {
+  console.error(`[test-db] invalid TEST_DB_NAME: ${DB_NAME}`)
+  process.exit(1)
+}
 const DB_USER = process.env.TEST_DB_USER || 'tills'
 const HOST = '127.0.0.1'
 const READY_TIMEOUT_MS = 60_000
@@ -124,7 +129,14 @@ await admin.query(`DROP DATABASE IF EXISTS ${DB_NAME} WITH (FORCE)`)
 await admin.query(`CREATE DATABASE ${DB_NAME}`)
 await admin.end()
 
-const env = { ...process.env, DATABASE_URL: url, NODE_ENV: process.env.NODE_ENV || 'test' }
+const testUploadsDir = path.join(REPO_ROOT, '.pgtest', 'uploads')
+mkdirSync(testUploadsDir, { recursive: true })
+const env = {
+  ...process.env,
+  DATABASE_URL: url,
+  NODE_ENV: process.env.NODE_ENV || 'test',
+  UPLOAD_DIR: process.env.UPLOAD_DIR || testUploadsDir,
+}
 const setup = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', 'scripts/db-setup.js'], {
   cwd: BACKEND_DIR,
   env,

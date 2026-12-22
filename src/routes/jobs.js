@@ -46,11 +46,11 @@ import {
 // ستون‌های مشترک؛ `description` پارامتر است چون فهرست فقط برش کوتاهی از متن را
 // از دیتابیس می‌خواند (پاسخ فهرست متن کامل ۲۰۰۰ نویسه‌ای نمی‌برد).
 const COLUMNS = (description) => `
-  j.id, j.slug, j.title, ${description} AS description, j.employment_type,
+  j.id, j.slug, j.title, ${description} AS description, j.employment_type, j.is_remote,
   j.salary_min, j.salary_max, j.salary_currency, j.salary_period,
-  j.published_at, j.expires_at, j.company_display_name, j.company_logo_url,
+  j.published_at, j.expires_at, j.company_display_name, j.company_logo_url, j.company_website_url,
   j.apply_url, j.contact_email, j.contact_phone,
-  c.slug AS category_slug, l.slug AS city_slug,
+  c.slug AS category_slug, l.slug AS city_slug, j.city_name_sv, j.city_county,
   COALESCE((
     SELECT json_agg(lang.name_fa ORDER BY lang.name_fa)
       FROM job_ad_languages jl

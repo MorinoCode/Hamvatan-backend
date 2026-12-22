@@ -18,6 +18,12 @@ import {
   retryOutboxNotification,
   OUTBOX_STATUSES,
 } from '../lib/outboxAdmin.js'
+import {
+  dispatchPushEventsBatch,
+  enqueuePushEvent,
+  getPushOverview,
+  listPushEvents,
+} from '../lib/pushEvents.js'
 import { listSearchGaps, SEARCH_SCOPES } from '../lib/searchStats.js'
 import { rememberSlug } from '../lib/slugHistory.js'
 import { pickLeastLoadedAssignee, toAssignee } from '../lib/assignment.js'
@@ -1069,7 +1075,20 @@ async function approveListing({ kind, id, durationDays, request }) {
     }
   })
 
-  return loadListing(kind, id)
+  const approvedListing = await loadListing(kind, id)
+  await enqueuePushEvent({ query }, {
+    entityType: kind,
+    entityId: id,
+    triggerKind: 'approve',
+    channel: kind,
+    categorySlug: approvedListing.categorySlug,
+    citySlug: approvedListing.citySlug ?? null,
+    pushScope: 'category',
+    title: kind === 'job' ? `آگهی کاری تازه: ${approvedListing.title}` : `آگهی متفرقه تازه: ${approvedListing.title}`,
+    body: approvedListing.summary ?? approvedListing.description ?? approvedListing.title,
+    targetUrl: kind === 'job' ? `/jobs/${approvedListing.slug}` : `/classifieds/${approvedListing.slug}`,
+  })
+  return approvedListing
 }
 
 async function rejectListing({ kind, id, note, reason, request }) {
@@ -1117,7 +1136,20 @@ async function rejectListing({ kind, id, note, reason, request }) {
     }
   })
 
-  return loadListing(kind, id)
+  const approvedListing = await loadListing(kind, id)
+  await enqueuePushEvent({ query }, {
+    entityType: kind,
+    entityId: id,
+    triggerKind: 'approve',
+    channel: kind,
+    categorySlug: approvedListing.categorySlug,
+    citySlug: approvedListing.citySlug ?? null,
+    pushScope: 'category',
+    title: kind === 'job' ? `آگهی کاری تازه: ${approvedListing.title}` : `آگهی متفرقه تازه: ${approvedListing.title}`,
+    body: approvedListing.summary ?? approvedListing.description ?? approvedListing.title,
+    targetUrl: kind === 'job' ? `/jobs/${approvedListing.slug}` : `/classifieds/${approvedListing.slug}`,
+  })
+  return approvedListing
 }
 
 // --- کمک‌تابع‌های دایرکتوری کسب‌وکار --------------------------------------
@@ -1332,6 +1364,8 @@ const newsSchema = z.object({
   readingTime: newsReadingTimeField,
   status: z.enum(NEWS_STATUSES),
   publishedAt: nullableIsoDate,
+  sendPush: z.boolean().optional().default(false),
+  pushScope: z.enum(['category', 'urgent']).optional().default('category'),
 })
 
 const newsPatchSchema = newsSchema.partial()
@@ -1518,6 +1552,7 @@ const jobSchema = z.object({
   status: z.enum(JOB_STATUSES),
   publishedAt: nullableIsoDate,
   expiresAt: nullableIsoDate,
+  sendPush: z.boolean().optional().default(false),
 })
 
 const jobPatchSchema = jobSchema.partial()
@@ -1655,6 +1690,7 @@ const classifiedSchema = z.object({
   status: z.enum(CLASSIFIED_STATUSES),
   publishedAt: nullableIsoDate,
   expiresAt: nullableIsoDate,
+  sendPush: z.boolean().optional().default(false),
 })
 
 const classifiedPatchSchema = classifiedSchema.partial()
@@ -3946,6 +3982,22 @@ export async function adminRoutes(app) {
       after: { slug, title: data.title, status: data.status },
     })
 
+    if (data.status === 'published' && data.sendPush) {
+      await enqueuePushEvent({ query }, {
+        entityType: 'news',
+        entityId: newsId,
+        triggerKind: 'publish',
+        channel: 'news',
+        categorySlug: data.categorySlug,
+        pushScope: data.pushScope ?? 'category',
+        title: data.title,
+        body: data.summary || data.title,
+        targetUrl: `/news/${slug}`,
+        imageUrl: data.coverImageUrl,
+        createdByAdminId: request.authUser?.id ?? null,
+      })
+    }
+
     return reply.code(201).send(await loadNews(newsId))
   })
 
@@ -4050,6 +4102,22 @@ export async function adminRoutes(app) {
       before: { slug: current.slug, title: current.title, status: current.status },
       after: { slug, title: merged.title, status: merged.status },
     })
+
+    if (merged.status === 'published' && patch.sendPush) {
+      await enqueuePushEvent({ query }, {
+        entityType: 'news',
+        entityId: id,
+        triggerKind: 'publish',
+        channel: 'news',
+        categorySlug: merged.categorySlug,
+        pushScope: patch.pushScope ?? 'category',
+        title: merged.title,
+        body: merged.summary || merged.title,
+        targetUrl: `/news/${slug}`,
+        imageUrl: merged.coverImageUrl,
+        createdByAdminId: request.authUser?.id ?? null,
+      })
+    }
 
     return loadNews(id)
   })
@@ -4193,6 +4261,22 @@ export async function adminRoutes(app) {
       entityId: jobId,
       after: { slug, title: data.title, status: data.status },
     })
+
+    if (data.status === 'active' && data.sendPush) {
+      await enqueuePushEvent({ query }, {
+        entityType: 'job',
+        entityId: jobId,
+        triggerKind: 'publish',
+        channel: 'job',
+        categorySlug: data.categorySlug,
+        citySlug: data.citySlug,
+        pushScope: 'category',
+        title: `آگهی کاری تازه: ${data.title}`,
+        body: data.description,
+        targetUrl: `/jobs/${slug}`,
+        createdByAdminId: request.authUser?.id ?? null,
+      })
+    }
 
     return reply.code(201).send(await loadJob(jobId))
   })
@@ -4456,6 +4540,22 @@ export async function adminRoutes(app) {
       entityId: classifiedId,
       after: { slug, title: data.title, status: data.status },
     })
+
+    if (data.status === 'active' && data.sendPush) {
+      await enqueuePushEvent({ query }, {
+        entityType: 'classified',
+        entityId: classifiedId,
+        triggerKind: 'publish',
+        channel: 'classified',
+        categorySlug: data.categorySlug,
+        citySlug: data.citySlug,
+        pushScope: 'category',
+        title: `آگهی متفرقه تازه: ${data.title}`,
+        body: data.description,
+        targetUrl: `/classifieds/${slug}`,
+        createdByAdminId: request.authUser?.id ?? null,
+      })
+    }
 
     return reply.code(201).send(await loadClassified(classifiedId))
   })
@@ -5147,4 +5247,71 @@ export async function adminRoutes(app) {
     reply.header('Content-Disposition', `attachment; filename="ad-report-${report.from}-${report.to}.csv"`)
     return `\uFEFF${lines.join('\n')}`
   })
+
+  // --- مدیریت پوش نوتیفیکیشن (آمار دستگاه‌ها، رویدادها و ارسال دستی) ---
+  app.get('/push/overview', async () => getPushOverview())
+
+  app.get('/push/events', async (request) => {
+    const pushEventsQuery = z.object({
+      channel: z.enum(['news', 'job', 'classified', 'all']).optional(),
+      limit: z.coerce.number().int().min(1).max(100).default(20),
+      offset: z.coerce.number().int().min(0).max(100_000).default(0),
+    })
+    const q = parseQuery(pushEventsQuery, request.query)
+    return listPushEvents(q)
+  })
+
+  app.post(
+    '/push/broadcast',
+    { config: { rateLimit: { max: 5, timeWindow: '10 minutes' } } },
+    async (request, reply) => {
+      const broadcastSchema = z
+        .object({
+          title: z
+            .string()
+            .transform((v) => sanitizePlainText(v))
+            .refine((v) => v.length >= 2 && v.length <= 160, 'عنوان اعلان باید بین ۲ و ۱۶۰ نویسه باشد'),
+          body: z
+            .string()
+            .transform((v) => sanitizePlainText(v))
+            .refine((v) => v.length >= 2 && v.length <= 400, 'متن اعلان باید بین ۲ و ۴۰۰ نویسه باشد'),
+          channel: z.enum(['all', 'news', 'job', 'classified']).default('news'),
+          categorySlug: nullableSlug.optional().default(null),
+          targetUrl: z
+            .string()
+            .trim()
+            .regex(/^\/[A-Za-z0-9_./?&=%-]*$/, 'نشانی مقصد باید مسیر داخلی باشد (شروع با /)')
+            .default('/news'),
+        })
+        .strict()
+
+      const data = parseBody(broadcastSchema, request.body)
+      const event = await enqueuePushEvent(
+        { query },
+        {
+          entityType: 'broadcast',
+          entityId: null,
+          triggerKind: 'broadcast',
+          channel: data.channel,
+          categorySlug: data.channel === 'all' ? null : data.categorySlug,
+          pushScope: data.channel === 'all' ? 'all' : data.categorySlug ? 'category' : 'urgent',
+          title: data.title,
+          body: data.body,
+          targetUrl: data.targetUrl,
+          createdByAdminId: request.authUser?.id ?? null,
+        },
+      )
+
+      const dispatch = await dispatchPushEventsBatch({ logger: request.log })
+      await recordAudit({
+        request,
+        action: 'push.broadcast',
+        entityType: 'push',
+        entityId: event?.id ?? null,
+        after: { channel: data.channel, title: data.title, targetUrl: data.targetUrl },
+      })
+
+      return reply.code(201).send({ event, dispatch })
+    },
+  )
 }

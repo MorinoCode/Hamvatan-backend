@@ -5,6 +5,7 @@ import { recordAudit } from '../lib/audit.js'
 import { requireStepUp } from '../lib/authGuard.js'
 import { HttpError } from '../lib/httpError.js'
 import { parseBody } from '../lib/queryParams.js'
+import { enqueuePushEvent } from '../lib/pushEvents.js'
 import { sanitizePlainText } from '../lib/sanitize.js'
 import { hashIngestKey } from './newsIngest.js'
 
@@ -32,6 +33,13 @@ const rejectSchema = z.object({
     .refine((value) => value.length <= 500, 'حداکثر ۵۰۰ نویسه مجاز است'),
 })
 
+const approveNewsSchema = z
+  .object({
+    sendPush: z.boolean().default(false),
+    pushScope: z.enum(['category', 'urgent']).default('category'),
+  })
+  .default({ sendPush: false, pushScope: 'category' })
+
 const clientName = z
   .string({ error: 'نام ابزار را بنویسید' })
   .transform((value) => sanitizePlainText(value))
@@ -56,11 +64,11 @@ function toIngestClient(row) {
     keyPrefix: row.key_prefix,
     isActive: row.is_active,
     autoPublish: row.auto_publish,
-    createdAt: row.created_at ? new Date(row.created_at).toISOString() : null,
+    createdAt: new Date(row.created_at).toISOString(),
     lastUsedAt: row.last_used_at ? new Date(row.last_used_at).toISOString() : null,
     revokedAt: row.revoked_at ? new Date(row.revoked_at).toISOString() : null,
-    pendingCount: Number(row.pending_count ?? 0),
-    totalCount: Number(row.total_count ?? 0),
+    pendingCount: row.pending_count,
+    totalCount: row.total_count,
   }
 }
 
@@ -81,6 +89,7 @@ export async function newsReviewRoutes(app, { loadNews, loadNewsRow, assertNewsP
 
   app.post('/news/:id/approve', async (request) => {
     const id = parseId(request.params.id)
+    const { sendPush, pushScope } = parseBody(approveNewsSchema, request.body ?? {})
     const current = await loadNewsRow(id)
     if (current.status !== 'pending' && current.status !== 'rejected') {
       throw new HttpError(409, 'فقط خبر در انتظار بازبینی یا ردشده را می‌شود تأیید کرد', {
@@ -104,15 +113,32 @@ export async function newsReviewRoutes(app, { loadNews, loadNewsRow, assertNewsP
       throw new HttpError(409, 'وضعیت این خبر همین حالا تغییر کرد؛ صفحه را تازه کنید', { code: 'invalid_status' })
     }
 
+    const approved = await loadNews(id)
+    if (sendPush) {
+      await enqueuePushEvent({ query }, {
+        entityType: 'news',
+        entityId: id,
+        triggerKind: 'approve',
+        channel: 'news',
+        categorySlug: approved.categorySlug,
+        pushScope,
+        title: approved.title,
+        body: approved.summary || approved.title,
+        targetUrl: `/news/${approved.slug}`,
+        imageUrl: approved.coverImageUrl,
+        createdByAdminId: request.authUser?.id ?? null,
+      })
+    }
+
     await recordAudit({
       request,
       action: 'news.approve',
       entityType: 'news',
       entityId: id,
       before: { status: current.status },
-      after: { status: 'published' },
+      after: { status: 'published', sendPush },
     })
-    return loadNews(id)
+    return approved
   })
 
   app.post('/news/:id/reject', async (request) => {

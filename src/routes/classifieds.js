@@ -65,8 +65,8 @@ const COLUMNS = (description) => `
 
 // فهرست: حداکثر ۲۰۰ نویسه از متن (سریالایزر روی مرز واژه تا ۱۶۰ کوتاه می‌کند).
 const LIST_COLUMNS = COLUMNS('left(a.description, 200)')
-// جزئیات: متن کامل.
-const DETAIL_COLUMNS = COLUMNS('a.description')
+// جزئیات: متن کامل و متادیتای قیمت/انقضا/شهر سوئدی.
+const DETAIL_COLUMNS = `${COLUMNS('a.description')}, a.expires_at, a.updated_at, l.name_sv AS city_name_sv, l.county AS city_county`
 
 const submissionSchema = z.object({
   title: boundedText(3, 120, 'عنوان'),

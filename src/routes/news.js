@@ -17,7 +17,7 @@ import { PUBLIC_REVALIDATE } from '../lib/httpCache.js'
 // همیشه همان صفحه‌ای را اعلام کند که واقعاً وجود دارد.
 const PUBLIC_COLUMNS = `
   v.id, v.slug, v.title, v.summary, v.title_sv, v.excerpt_sv, v.body_sv,
-  v.reading_time_minutes, v.cover_image_url, v.image_alt, v.published_at, v.category_slug,
+  v.reading_time_minutes, v.cover_image_url, v.image_alt, v.published_at, v.category_slug, v.category_name_sv,
   v.source_url, s.name AS source_name
 `
 

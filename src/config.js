@@ -60,7 +60,7 @@ const port = int(process.env.PORT, 3000)
 // خطای صریح بهتر از سرور ظاهراً سالم روی پورتی است که هیچ‌کس انتظار ندارد.
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error(
-    `PORT=${process.env.PORT ?? ''} معتبر نیست: پورت باید عددی بین ۱ و ۶۵۵۳۵ باشد. ` +
+    `PORT=${process.env.PORT} معتبر نیست: پورت باید عددی بین ۱ و ۶۵۵۳۵ باشد. ` +
       'مقدار ۰ یعنی انتخاب پورت تصادفی و مبدأ/نشست پنل را می‌شکند؛ PORT را تنظیم کنید یا unset کنید.',
   )
 }
@@ -79,7 +79,13 @@ const loopbackOrigins = isProduction
     ]
 
 const allowedOrigins = [
-  ...new Set([appOrigin, adminOrigin, ...loopbackOrigins, ...list(process.env.ALLOWED_ORIGINS)]),
+  ...new Set([
+    appOrigin,
+    adminOrigin,
+    ...loopbackOrigins,
+    ...list(process.env.CAPACITOR_ORIGINS),
+    ...list(process.env.ALLOWED_ORIGINS),
+  ]),
 ]
 
 // interval صف اعلان هم برای dispatcher و هم برای SLO سن صف استفاده می‌شود.
@@ -321,6 +327,18 @@ export const config = {
     minNotifyMinutes: int(process.env.SAVED_ALERTS_MIN_MINUTES, 60),
     lookbackHours: int(process.env.SAVED_ALERTS_LOOKBACK_HOURS, 48),
     batchSize: int(process.env.SAVED_ALERTS_BATCH_SIZE, 50),
+  },
+
+  // پوش نوتیفیکیشن (Web Push VAPID + FCM برای اپ Capacitor iOS/Android).
+  // بدون تنظیم کلیدها سرور با حالت dry-run (فقط لاگ بدون خطا) بالا می‌آید.
+  push: {
+    vapidPublicKey: process.env.VAPID_PUBLIC_KEY?.trim() ?? '',
+    vapidPrivateKey: process.env.VAPID_PRIVATE_KEY?.trim() ?? '',
+    vapidSubject: process.env.VAPID_SUBJECT?.trim() || 'mailto:noreply@hamvatan.se',
+    firebaseServiceAccountJson: process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim() ?? '',
+    intervalMs: Math.max(5000, int(process.env.PUSH_DISPATCH_INTERVAL_MS, 30_000)),
+    batchSize: Math.min(500, Math.max(10, int(process.env.PUSH_BATCH_SIZE, 250))),
+    receiptRetentionDays: Math.max(7, int(process.env.PUSH_RECEIPT_RETENTION_DAYS, 30)),
   },
 
   // SLO سن صف: قدیمی‌ترین کار در انتظار اقدام تیم نباید از این مدت بیشتر بماند.

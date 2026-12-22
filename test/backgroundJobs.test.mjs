@@ -88,7 +88,7 @@ after(async () => {
 
 test('the registry exposes every scheduled job with a callable handler', async () => {
   const registry = createJobRegistry({ logger: { info() {}, warn() {} }, transport: { send: async () => {} } })
-  assert.equal(registry.length, 16)
+  assert.equal(registry.length, 18)
   assert.ok(registry.every((job) => typeof job.name === 'string' && job.name.length > 0))
   assert.ok(registry.every((job) => job.intervalMs >= 1000))
   assert.ok(registry.every((job) => typeof job.handler === 'function'))

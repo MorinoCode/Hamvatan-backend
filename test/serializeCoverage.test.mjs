@@ -72,11 +72,13 @@ test('toNewsItem includes optional fields only when present', () => {
     reading_time_minutes: 4,
     source_name: 'Source',
     source_url: 'https://example.test/news',
+    category_name_sv: ' Migration & Uppehållstillstånd ',
     cover_image_url: '/api/media/news/a.png',
     image_alt: 'alt',
     updated_at: iso,
   })
   assert.equal(full.excerpt, 'sum')
+  assert.equal(full.categoryNameSv, 'Migration & Uppehållstillstånd')
   assert.equal(full.titleSv, ' Rubrik ')
   assert.deepEqual(full.bodySv, ['stycke ett', 'stycke två'])
   assert.deepEqual(full.body, ['para one', 'para two'])
@@ -213,8 +215,12 @@ test('public business/job/classified items include contacts only on detail', () 
     company_display_name: 'Co',
     category_slug: 'it',
     employment_type: 'part_time',
+    is_remote: false,
     description: 'a '.repeat(200),
     city_slug: 'stockholm',
+    city_name_sv: 'Stockholm',
+    city_county: 'Stockholms län',
+    company_website_url: 'https://company.example.test',
     salary_min: 100,
     salary_max: 200,
     salary_period: 'month',
@@ -226,6 +232,10 @@ test('public business/job/classified items include contacts only on detail', () 
   })
   assert.equal(jobList.company, 'Co')
   assert.equal(jobList.type, 'part-time')
+  assert.equal(jobList.isRemote, false)
+  assert.equal(jobList.cityNameSv, 'Stockholm')
+  assert.equal(jobList.cityCounty, 'Stockholms län')
+  assert.equal(jobList.companyWebsiteUrl, 'https://company.example.test')
   assert.ok(jobList.summary.endsWith('…'))
   assert.equal(jobList.city, 'stockholm')
   assert.match(jobList.salary, /۱۰۰ تا ۲۰۰ کرون در ماه/)
@@ -244,6 +254,7 @@ test('public business/job/classified items include contacts only on detail', () 
       description: 'desc',
       salary_min: null,
       salary_max: null,
+      is_remote: true,
       published_at: iso,
       expires_at: iso,
       company_logo_url: '/logo',
@@ -256,6 +267,10 @@ test('public business/job/classified items include contacts only on detail', () 
   )
   assert.equal(jobDetail.company, '—')
   assert.equal(jobDetail.type, 'unknown_type')
+  assert.equal(jobDetail.isRemote, true)
+  assert.equal(jobDetail.companyWebsiteUrl, undefined)
+  assert.equal(jobDetail.cityNameSv, undefined)
+  assert.equal(jobDetail.cityCounty, undefined)
   assert.equal(jobDetail.description, 'desc')
   assert.equal(jobDetail.expiresAt, iso)
   assert.equal(jobDetail.companyLogoUrl, '/logo')
@@ -299,10 +314,21 @@ test('public business/job/classified items include contacts only on detail', () 
     contact_email: 'e@example.test',
     contact_phone: '1',
     published_at: iso,
+    expires_at: iso,
+    updated_at: iso,
+    city_name_sv: 'Stockholm',
+    city_county: 'Stockholms län',
   })
   assert.ok(classifiedList.summary.endsWith('…'))
   assert.match(classifiedList.price, /۱[٬,]?۰۰۰ کرون/)
   assert.equal(classifiedList.contactEmail, undefined)
+  assert.equal(classifiedList.priceAmount, undefined)
+  assert.equal(classifiedList.priceType, undefined)
+  assert.equal(classifiedList.currency, undefined)
+  assert.equal(classifiedList.expiresAt, undefined)
+  assert.equal(classifiedList.updatedAt, undefined)
+  assert.equal(classifiedList.cityNameSv, undefined)
+  assert.equal(classifiedList.cityCounty, undefined)
 
   const classifiedDetail = toClassifiedItem(
     {
@@ -311,19 +337,47 @@ test('public business/job/classified items include contacts only on detail', () 
       title: 'C2',
       category_slug: 'housing',
       description: 'desc',
-      price_type: 'free',
-      price_amount: null,
+      price_type: 'fixed',
+      price_amount: 0,
+      currency: 'SEK',
       published_at: iso,
+      expires_at: iso,
+      updated_at: iso,
+      city_name_sv: 'Göteborg',
+      city_county: 'Västra Götalands län',
       contact_name: 'N',
       contact_email: 'e@example.test',
       contact_phone: '1',
     },
     { withContact: true, withDescription: true },
   )
-  assert.equal(classifiedDetail.price, 'رایگان')
+  assert.equal(classifiedDetail.priceType, 'fixed')
+  assert.equal(classifiedDetail.priceAmount, 0)
+  assert.equal(classifiedDetail.currency, 'SEK')
+  assert.equal(classifiedDetail.expiresAt, iso)
+  assert.equal(classifiedDetail.updatedAt, iso)
+  assert.equal(classifiedDetail.cityNameSv, 'Göteborg')
+  assert.equal(classifiedDetail.cityCounty, 'Västra Götalands län')
   assert.equal(classifiedDetail.description, 'desc')
   assert.equal(classifiedDetail.contactName, 'N')
   assert.equal(classifiedDetail.contactEmail, 'e@example.test')
+
+  const classifiedFree = toClassifiedItem(
+    {
+      id: 22,
+      slug: 'c22',
+      title: 'C22',
+      category_slug: 'housing',
+      description: 'desc',
+      price_type: 'free',
+      price_amount: null,
+      published_at: iso,
+    },
+    { withDescription: true },
+  )
+  assert.equal(classifiedFree.price, 'رایگان')
+  assert.equal(classifiedFree.priceType, 'free')
+  assert.equal(classifiedFree.priceAmount, undefined)
 
   const negotiable = toClassifiedItem({ id: 3, slug: 'c3', title: 'C3', price_type: 'negotiable', price_amount: null })
   assert.equal(negotiable.price, 'توافقی')

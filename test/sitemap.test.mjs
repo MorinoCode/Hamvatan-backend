@@ -45,8 +45,26 @@ before(async () => {
     ])
   ).rows[0].id
   categories.jobs = await createCategory('job_categories')
+  categories.jobsEmpty = (
+    await query(`INSERT INTO job_categories (slug, name_fa) VALUES ($1, $2) RETURNING id`, [
+      `${PREFIX}-job-empty`,
+      `دستهٔ خالی شغل ${PREFIX}`,
+    ])
+  ).rows[0].id
   categories.classifieds = await createCategory('classified_categories')
+  categories.classifiedsEmpty = (
+    await query(`INSERT INTO classified_categories (slug, name_fa) VALUES ($1, $2) RETURNING id`, [
+      `${PREFIX}-cls-empty`,
+      `دستهٔ خالی متفرقه ${PREFIX}`,
+    ])
+  ).rows[0].id
   categories.businesses = await createCategory('business_categories')
+  categories.businessesEmpty = (
+    await query(`INSERT INTO business_categories (slug, name_fa) VALUES ($1, $2) RETURNING id`, [
+      `${PREFIX}-biz-empty`,
+      `دستهٔ خالی کسب‌وکار ${PREFIX}`,
+    ])
+  ).rows[0].id
 
   const { rows: cities } = await query(
     `INSERT INTO locations (slug, name_fa) VALUES ($1, 'شهر نقشه سایت') RETURNING id`,
@@ -56,12 +74,12 @@ before(async () => {
 
   await query(
     `INSERT INTO news_articles
-       (slug, category_id, title, summary, status, published_at, title_sv, excerpt_sv, body_sv)
-     VALUES ($1, $2, 'خبر نقشه سایت', 'خلاصه', 'published', $3::timestamptz, NULL, NULL, NULL),
-            ($4, $2, 'خبر پیش‌نویس', 'خلاصه', 'draft', $3::timestamptz, NULL, NULL, NULL),
-            ($5, $2, 'Nyhet med svensk rubrik', 'Sammanfattning', 'published', $3::timestamptz, 'Svensk rubrik', 'Svensk sammanfattning', 'Svensk brodtext.'),
-            ($6, $2, 'Halv svensk nyhet', 'Sammanfattning', 'published', $3::timestamptz, 'Halv rubrik', NULL, NULL),
-            ($7, $2, 'Svensk rubrik utan text', 'Sammanfattning', 'published', $3::timestamptz, 'Svensk rubrik', 'Svensk sammanfattning', NULL)`,
+       (slug, category_id, title, summary, status, published_at, updated_at, title_sv, excerpt_sv, body_sv)
+     VALUES ($1, $2, 'خبر نقشه سایت', 'خلاصه', 'published', $3::timestamptz, $3::timestamptz, NULL, NULL, NULL),
+            ($4, $2, 'خبر پیش‌نویس', 'خلاصه', 'draft', $3::timestamptz, $3::timestamptz, NULL, NULL, NULL),
+            ($5, $2, 'Nyhet med svensk rubrik', 'Sammanfattning', 'published', $3::timestamptz, $3::timestamptz, 'Svensk rubrik', 'Svensk sammanfattning', 'Svensk brodtext.'),
+            ($6, $2, 'Halv svensk nyhet', 'Sammanfattning', 'published', $3::timestamptz, $3::timestamptz, 'Halv rubrik', NULL, NULL),
+            ($7, $2, 'Svensk rubrik utan text', 'Sammanfattning', 'published', $3::timestamptz, $3::timestamptz, 'Svensk rubrik', 'Svensk sammanfattning', NULL)`,
     [
       `${PREFIX}-news`,
       categories.news,
@@ -76,29 +94,37 @@ before(async () => {
   await query(
     `INSERT INTO job_ads
        (slug, company_name, category_id, location_id, title, description, employment_type,
-        apply_url, status, published_at)
+        apply_url, status, published_at, updated_at)
      VALUES ($1, 'شرکت نقشه سایت', $2, $5, 'آگهی کاری نقشه سایت', 'توضیح', 'full_time',
-             'https://example.test/apply', 'active', $3::timestamptz),
+             'https://example.test/apply', 'active', $3::timestamptz, $3::timestamptz),
             ($4, 'شرکت نقشه سایت', $2, $5, 'آگهی کاری غیرفعال', 'توضیح', 'full_time',
-             'https://example.test/apply', 'draft', $3::timestamptz)`,
+             'https://example.test/apply', 'draft', $3::timestamptz, $3::timestamptz)`,
     [`${PREFIX}-job`, categories.jobs, OLDER, `${PREFIX}-job-draft`, categories.city],
   )
 
-  await query(
+  const { rows: classifiedRows } = await query(
     `INSERT INTO classified_ads
        (slug, category_id, title, description, price_type, contact_email,
-        status, published_at, created_at)
+        status, published_at, created_at, updated_at)
      VALUES ($1, $2, 'آگهی متفرقه نقشه سایت', 'توضیح', 'free', $3,
-             'active', $4::timestamptz, $4::timestamptz),
+             'active', $4::timestamptz, $4::timestamptz, $4::timestamptz),
             ($5, $2, 'آگهی در صف بازبینی', 'توضیح', 'free', $3,
-             'pending_review', $4::timestamptz, $4::timestamptz)`,
+             'pending_review', $4::timestamptz, $4::timestamptz, $4::timestamptz)
+     RETURNING id, slug`,
     [`${PREFIX}-classified`, categories.classifieds, `${PREFIX}@example.test`, PUBLISHED, `${PREFIX}-classified-pending`],
+  )
+  const classifiedId = classifiedRows.find((row) => row.slug === `${PREFIX}-classified`).id
+  await query(
+    `INSERT INTO classified_ad_images (ad_id, url, width, height, sort_order)
+     VALUES ($1, '/api/media/classifieds/primary.webp', 800, 600, 0),
+            ($1, '/api/media/classifieds/secondary.webp', 800, 600, 1)`,
+    [classifiedId],
   )
 
   await query(
-    `INSERT INTO companies (slug, name, category_id, location_id, is_published, published_at)
-     VALUES ($1, 'کسب‌وکار نقشه سایت', $2, $5, true, $3::timestamptz),
-            ($4, 'کسب‌وکار منتشرنشده', $2, $5, false, $3::timestamptz)`,
+    `INSERT INTO companies (slug, name, category_id, location_id, is_published, published_at, updated_at, logo_url)
+     VALUES ($1, 'کسب‌وکار نقشه سایت', $2, $5, true, $3::timestamptz, $3::timestamptz, '/api/media/businesses/logo.webp'),
+            ($4, 'کسب‌وکار منتشرنشده', $2, $5, false, $3::timestamptz, $3::timestamptz, NULL)`,
     [
       `${PREFIX}-business`,
       categories.businesses,
@@ -116,9 +142,9 @@ after(async () => {
   await query('DELETE FROM companies WHERE slug LIKE $1', [`${PREFIX}%`])
   await query('DELETE FROM locations WHERE slug = $1', [citySlug])
   await query('DELETE FROM news_categories WHERE slug LIKE $1', [`${PREFIX}%`])
-  await query('DELETE FROM job_categories WHERE slug = $1', [PREFIX])
-  await query('DELETE FROM classified_categories WHERE slug = $1', [PREFIX])
-  await query('DELETE FROM business_categories WHERE slug = $1', [PREFIX])
+  await query('DELETE FROM job_categories WHERE slug LIKE $1', [`${PREFIX}%`])
+  await query('DELETE FROM classified_categories WHERE slug LIKE $1', [`${PREFIX}%`])
+  await query('DELETE FROM business_categories WHERE slug LIKE $1', [`${PREFIX}%`])
   await app.close()
   await closePool()
 })
@@ -149,13 +175,25 @@ test('sitemap feed lists published slugs with an ISO lastmod for every section',
 
     const item = findItem(payload, slug)
     assert.ok(item, `${kind}: ردیف منتشرشده در نقشه نیامد`)
-    // فقط خبر ممکن است پرچم دوزبانه داشته باشد؛ بقیه دقیقاً مثل قبل‌اند.
+    // فقط خبر پرچم دوزبانه دارد؛ خبر/آگهی متفرقه/کسب‌وکار تصویر هم می‌برند.
+    const expectedKeys =
+      kind === 'news'
+        ? ['image', 'lastmod', 'slug', 'swedish']
+        : kind === 'classifieds' || kind === 'businesses'
+          ? ['image', 'lastmod', 'slug']
+          : ['lastmod', 'slug']
     assert.deepEqual(
       Object.keys(item).sort(),
-      kind === 'news' ? ['image', 'lastmod', 'slug', 'swedish'] : ['lastmod', 'slug'],
-      `${kind}: نقشه فقط slug و lastmod (و برای خبر swedish/image) می‌برد`,
+      expectedKeys,
+      `${kind}: نقشه فقط کلیدهای مجاز را می‌برد`,
     )
     assert.equal(item.lastmod, new Date(publishedAt).toISOString())
+    if (kind === 'classifieds') {
+      assert.equal(item.image, '/api/media/classifieds/primary.webp')
+    }
+    if (kind === 'businesses') {
+      assert.equal(item.image, '/api/media/businesses/logo.webp')
+    }
 
     // هیچ فیلد محتوایی/تماسی/شناسه داخلی همراه نیست.
     assert.equal(item.title, undefined)
@@ -278,4 +316,44 @@ test('an unknown sitemap section is a clean 404', async () => {
   const response = await apiGet('/api/sitemap/nope')
   assert.equal(response.statusCode, 404)
   assert.equal(response.json().code, 'not_found')
+})
+
+test('job, classified and business category feeds list only active categories with content', async () => {
+  const checks = [
+    ['job-categories', `${PREFIX}-job-empty`, OLDER],
+    ['classified-categories', `${PREFIX}-cls-empty`, PUBLISHED],
+    ['business-categories', `${PREFIX}-biz-empty`, PUBLISHED],
+  ]
+
+  for (const [kind, emptySlug, expectedDate] of checks) {
+    const response = await apiGet(`/api/sitemap/${kind}`)
+    assert.equal(response.statusCode, 200, `${kind}: ${response.body}`)
+    const payload = response.json()
+    const item = findItem(payload, PREFIX)
+    assert.ok(item, `${kind}: دستهٔ فعال دارای محتوا باید در نقشه باشد`)
+    assert.deepEqual(Object.keys(item).sort(), ['lastmod', 'slug'])
+    assert.equal(item.lastmod, new Date(expectedDate).toISOString())
+    assert.equal(findItem(payload, emptySlug), undefined, `${kind}: دستهٔ خالی نباید در نقشه باشد`)
+  }
+})
+
+test('sitemap lastmod advances when a published row is edited', async () => {
+  const edited = [
+    ['news', 'news_articles', `${PREFIX}-news`, PUBLISHED],
+    ['jobs', 'job_ads', `${PREFIX}-job`, OLDER],
+    ['classifieds', 'classified_ads', `${PREFIX}-classified`, PUBLISHED],
+    ['businesses', 'companies', `${PREFIX}-business`, PUBLISHED],
+  ]
+
+  for (const [kind, table, slug, publishedAt] of edited) {
+    await query(`UPDATE ${table} SET updated_at = now() WHERE slug = $1`, [slug])
+    const response = await apiGet(`/api/sitemap/${kind}`)
+    assert.equal(response.statusCode, 200, `${kind}: ${response.body}`)
+    const item = findItem(response.json(), slug)
+    assert.ok(item, `${kind}: آیتم ویرایش‌شده باید در نقشه باشد`)
+    assert.ok(
+      Date.parse(item.lastmod) > Date.parse(publishedAt),
+      `${kind}: lastmod باید پس از ویرایش از published_at جدیدتر باشد`,
+    )
+  }
 })

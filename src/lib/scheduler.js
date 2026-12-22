@@ -6,6 +6,7 @@ import { verifyAuditChain } from './audit.js'
 import { runAuditRetention, runExpirySweep } from './maintenance.js'
 import { recordAuditChainCheck } from './metrics.js'
 import { dispatchOutboxBatch } from './outbox.js'
+import { dispatchPushEventsBatch, purgePushDeliveryReceipts } from './pushEvents.js'
 import { runSavedSearchAlerts } from './savedAlerts.js'
 import { purgeSearchStats } from './searchStats.js'
 import { runUploadGc } from './uploads.js'
@@ -110,6 +111,16 @@ export function createJobRegistry({ logger = console, transport }) {
       name: 'outbox_dispatch',
       intervalMs: config.notifications.intervalMs,
       handler: () => dispatchOutboxBatch({ transport, logger }),
+    },
+    {
+      name: 'push_dispatch',
+      intervalMs: config.push.intervalMs,
+      handler: () => dispatchPushEventsBatch({ logger }),
+    },
+    {
+      name: 'push_receipt_purge',
+      intervalMs: config.maintenance.auditRetentionIntervalMs,
+      handler: () => purgePushDeliveryReceipts({ logger }),
     },
     {
       // ایمیل دوره‌ای هشدار جست‌وجو؛ throttle داخل خود dispatcher است.

@@ -20,12 +20,12 @@ const SECTIONS = {
     // متن. نیمه‌ترجمه نسخهٔ /sv ایندکس‌شدنی ندارد، پس نقشه هم برایش نشانی دوم
     // نمی‌سازد — همان قاعدهٔ newsLocale در فرانت‌اند و toNewsItem در سریالایزر.
     sql: `
-      SELECT slug, published_at, cover_image_url,
+      SELECT slug, greatest(published_at, updated_at) AS published_at, cover_image_url,
              (nullif(btrim(title_sv), '') IS NOT NULL
               AND nullif(btrim(excerpt_sv), '') IS NOT NULL
               AND nullif(btrim(body_sv), '') IS NOT NULL) AS swedish
         FROM published_news
-       ORDER BY published_at DESC, id DESC
+       ORDER BY greatest(published_at, updated_at) DESC, id DESC
        LIMIT $1
     `,
   },
@@ -49,26 +49,71 @@ const SECTIONS = {
   jobs: {
     // `active_job_ads` شرط فعال/در بازه بودن را دارد.
     sql: `
-      SELECT slug, published_at
+      SELECT slug, greatest(published_at, updated_at) AS published_at
         FROM active_job_ads
-       ORDER BY published_at DESC, id DESC
+       ORDER BY greatest(published_at, updated_at) DESC, id DESC
+       LIMIT $1
+    `,
+  },
+  // آرشیو دسته‌های فعال که حداقل یک آگهی/کسب‌وکار فعال دارند (`/jobs?category=<slug>` و مشابه).
+  'job-categories': {
+    sql: `
+      SELECT c.slug, max(greatest(j.published_at, j.updated_at)) AS published_at
+        FROM job_categories c
+        JOIN active_job_ads j ON j.category_id = c.id
+       WHERE c.is_active
+       GROUP BY c.slug
+       ORDER BY max(greatest(j.published_at, j.updated_at)) DESC, c.slug
        LIMIT $1
     `,
   },
   classifieds: {
     sql: `
-      SELECT slug, published_at
-        FROM active_classified_ads
-       ORDER BY published_at DESC, id DESC
+      SELECT a.slug,
+             greatest(a.published_at, a.updated_at) AS published_at,
+             (
+               SELECT cai.url
+                 FROM classified_ad_images cai
+                WHERE cai.ad_id = a.id
+                ORDER BY cai.sort_order, cai.id
+                LIMIT 1
+             ) AS image_url
+        FROM active_classified_ads a
+       ORDER BY greatest(a.published_at, a.updated_at) DESC, a.id DESC
+       LIMIT $1
+    `,
+  },
+  'classified-categories': {
+    sql: `
+      SELECT c.slug, max(greatest(a.published_at, a.updated_at)) AS published_at
+        FROM classified_categories c
+        JOIN active_classified_ads a ON a.category_id = c.id
+       WHERE c.is_active
+       GROUP BY c.slug
+       ORDER BY max(greatest(a.published_at, a.updated_at)) DESC, c.slug
        LIMIT $1
     `,
   },
   businesses: {
-    // businesses بدون تاریخ انتشار هم منتشر می‌شوند؛ تهی مثل -infinity انتها می‌آید.
+    // businesses بدون تاریخ انتشار هم منتشر می‌شوند؛ تهی بدون lastmod می‌ماند و انتها می‌آید.
     sql: `
-      SELECT slug, published_at
+      SELECT slug,
+             CASE WHEN published_at IS NULL THEN NULL ELSE greatest(published_at, updated_at) END AS published_at,
+             logo_url AS image_url
         FROM published_businesses
-       ORDER BY coalesce(published_at, '-infinity'::timestamptz) DESC, id DESC
+       ORDER BY CASE WHEN published_at IS NULL THEN NULL ELSE greatest(published_at, updated_at) END DESC NULLS LAST, id DESC
+       LIMIT $1
+    `,
+  },
+  'business-categories': {
+    sql: `
+      SELECT c.slug,
+             max(CASE WHEN b.published_at IS NULL THEN NULL ELSE greatest(b.published_at, b.updated_at) END) AS published_at
+        FROM business_categories c
+        JOIN published_businesses b ON b.category_slug = c.slug
+       WHERE c.is_active
+       GROUP BY c.slug
+       ORDER BY max(CASE WHEN b.published_at IS NULL THEN NULL ELSE greatest(b.published_at, b.updated_at) END) DESC NULLS LAST, c.slug
        LIMIT $1
     `,
   },
@@ -135,6 +180,10 @@ export async function sitemapRoutes(app) {
           // بقیهٔ بخش‌ها این فیلدها را ندارند؛ فقط خبر ممکن است دو نسخهٔ زبانی داشته باشد.
           ...(kind === 'news'
             ? { swedish: row.swedish === true, image: row.cover_image_url ?? null }
+            : {}),
+          // تصویر اصلی آگهی متفرقه و لوگوی کسب‌وکار برای افزونهٔ image sitemap.
+          ...(kind === 'classifieds' || kind === 'businesses'
+            ? { image: row.image_url ?? null }
             : {}),
           // نام نمایشی آرشیو: صفحهٔ `/news/category/<slug>` همان را در h1 و title
           // می‌گذارد. دستهٔ بدون نام معتبر نیست و از نقشه هم بیرون می‌ماند.

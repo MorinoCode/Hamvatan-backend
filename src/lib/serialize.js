@@ -98,6 +98,7 @@ export function toNewsItem(row) {
   }
 
   if (row.summary) item.excerpt = row.summary
+  if (row.category_name_sv?.trim()) item.categoryNameSv = row.category_name_sv.trim()
   // نسخهٔ سوئدی اختیاری است و فقط وقتی «کامل» است که تیتر، چکیده و متن سوئدی
   // هر سه پر باشند؛ نیمه‌ترجمه به کلاینت نمی‌آید تا هیچ‌جا تیتر سوئدی با متن
   // فارسی قاطی نشود (همان قاعده‌ای که hreflang/SSR/نقشهٔ سایت هم پیاده می‌کنند).
@@ -218,6 +219,10 @@ export function toJobItem(row, { withContact = false, withDescription = false } 
   else item.summary = summarizeDescription(row.description)
 
   if (row.city_slug) item.city = row.city_slug
+  if (row.city_name_sv) item.cityNameSv = row.city_name_sv
+  if (row.city_county) item.cityCounty = row.city_county
+  if (typeof row.is_remote === 'boolean') item.isRemote = row.is_remote
+  if (row.company_website_url) item.companyWebsiteUrl = row.company_website_url
 
   const salary = formatSalary(row)
   if (salary) item.salary = salary
@@ -314,6 +319,21 @@ export function toClassifiedItem(row, { withContact = false, withDescription = f
     if (row.contact_name) item.contactName = row.contact_name
     if (row.contact_email) item.contactEmail = row.contact_email
     if (row.contact_phone) item.contactPhone = row.contact_phone
+  }
+
+  // فقط جزئیات: قیمت خام، انقضا/به‌روزرسانی و نام سوئدی شهر برای JSON-LD و متادیتای صفحه.
+  if (withDescription) {
+    if (row.price_type) item.priceType = row.price_type
+    const priceAmount =
+      row.price_amount === null || row.price_amount === undefined ? null : Number(row.price_amount)
+    if (priceAmount !== null) item.priceAmount = priceAmount
+    if (row.currency) item.currency = row.currency
+    const expiresAt = toIso(row.expires_at)
+    if (expiresAt) item.expiresAt = expiresAt
+    const updatedAt = toIso(row.updated_at)
+    if (updatedAt) item.updatedAt = updatedAt
+    if (row.city_name_sv) item.cityNameSv = row.city_name_sv
+    if (row.city_county) item.cityCounty = row.city_county
   }
 
   return item

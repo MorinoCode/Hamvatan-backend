@@ -1,0 +1,264 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { query, withTransaction } from '../db/pool.js'
+import { HttpError } from './httpError.js'
+
+const CATEGORY_TABLES = {
+  news: 'news_categories',
+  job: 'job_categories',
+  classified: 'classified_categories',
+}
+
+export function hashPushValue(value) {
+  return createHash('sha256').update(String(value)).digest('hex')
+}
+
+function generateManageSecret() {
+  return randomBytes(24).toString('base64url')
+}
+
+function secretsEqual(provided, expectedHash) {
+  if (!provided || !expectedHash) return false
+  const actual = Buffer.from(hashPushValue(provided), 'utf8')
+  const expected = Buffer.from(String(expectedHash), 'utf8')
+  if (actual.length !== expected.length) return false
+  return timingSafeEqual(actual, expected)
+}
+
+/**
+ * اعتبارسنجی دسته‌بندی‌ها و شهرها در برابر دیتابیس تا فیلتر نامعتبر ذخیره نشود.
+ */
+export async function validatePreferences(preferences, dbClient = { query }) {
+  const deduped = []
+  const seen = new Set()
+
+  for (const pref of preferences) {
+    const channel = pref.channel
+    const categorySlug = pref.categorySlug ?? null
+    const citySlug = channel === 'news' ? null : (pref.citySlug ?? null)
+    const q = channel === 'news' ? null : (pref.q ?? null)
+    const isEnabled = pref.isEnabled ?? true
+
+    if (categorySlug) {
+      const table = CATEGORY_TABLES[channel]
+      const { rows } = await dbClient.query(
+        `SELECT 1 FROM ${table} WHERE slug = $1 AND is_active LIMIT 1`,
+        [categorySlug],
+      )
+      if (!rows.length) {
+        throw new HttpError(422, 'اطلاعات ارسالی معتبر نیست', {
+          code: 'validation_failed',
+          fields: { preferences: `دستهٔ «${categorySlug}» معتبر نیست یا غیرفعال است` },
+        })
+      }
+    }
+
+    if (citySlug) {
+      const { rows } = await dbClient.query(
+        'SELECT 1 FROM locations WHERE slug = $1 LIMIT 1',
+        [citySlug],
+      )
+      if (!rows.length) {
+        throw new HttpError(422, 'اطلاعات ارسالی معتبر نیست', {
+          code: 'validation_failed',
+          fields: { preferences: `شهر «${citySlug}» معتبر نیست` },
+        })
+      }
+    }
+
+    const key = `${channel}|${categorySlug ?? ''}|${citySlug ?? ''}|${q ?? ''}`
+    if (!seen.has(key)) {
+      seen.add(key)
+      deduped.push({ channel, categorySlug, citySlug, q, isEnabled })
+    }
+  }
+
+  return deduped
+}
+
+async function replaceTopicPreferences(client, subscriptionId, preferences) {
+  await client.query('DELETE FROM push_topic_preferences WHERE subscription_id = $1', [subscriptionId])
+  for (const pref of preferences) {
+    await client.query(
+      `INSERT INTO push_topic_preferences
+         (subscription_id, channel, category_slug, city_slug, q, is_enabled)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [subscriptionId, pref.channel, pref.categorySlug, pref.citySlug, pref.q, pref.isEnabled],
+    )
+  }
+}
+
+async function loadPreferences(client, subscriptionId) {
+  const { rows } = await client.query(
+    `SELECT channel, category_slug, city_slug, q, is_enabled
+       FROM push_topic_preferences
+      WHERE subscription_id = $1
+      ORDER BY id ASC`,
+    [subscriptionId],
+  )
+  return rows.map((row) => ({
+    channel: row.channel,
+    categorySlug: row.category_slug ?? null,
+    citySlug: row.city_slug ?? null,
+    q: row.q ?? null,
+    isEnabled: Boolean(row.is_enabled),
+  }))
+}
+
+/**
+ * ثبت یا به‌روزرسانی اشتراک دستگاه (بدون نیاز به حساب کاربری).
+ */
+export async function upsertPushSubscription({
+  platform,
+  deviceToken,
+  webSubscription,
+  manageSecret,
+  preferences,
+  userId = null,
+  locale = 'fa',
+}) {
+  const canonicalToken = platform === 'web' ? webSubscription.endpoint : deviceToken
+  const tokenHash = hashPushValue(`${platform}:${canonicalToken}`)
+
+  return withTransaction(async (client) => {
+    const cleanPrefs = await validatePreferences(preferences, client)
+    const { rows: existingRows } = await client.query(
+      `SELECT id, manage_secret_hash
+         FROM push_subscriptions
+        WHERE token_hash = $1
+        FOR UPDATE`,
+      [tokenHash],
+    )
+
+    let subscriptionId
+    let nextManageSecret = manageSecret ?? null
+
+    if (existingRows[0]) {
+      subscriptionId = existingRows[0].id
+      const keepSecret = secretsEqual(nextManageSecret, existingRows[0].manage_secret_hash)
+      if (!keepSecret) nextManageSecret = generateManageSecret()
+
+      await client.query(
+        `UPDATE push_subscriptions
+            SET device_token = $2,
+                web_subscription = $3::jsonb,
+                manage_secret_hash = $4,
+                user_id = coalesce($5, user_id),
+                locale = $6,
+                is_active = true,
+                fail_count = 0,
+                last_error = NULL,
+                last_seen_at = now(),
+                updated_at = now()
+          WHERE id = $1`,
+        [
+          subscriptionId,
+          canonicalToken,
+          platform === 'web' ? JSON.stringify(webSubscription) : null,
+          hashPushValue(nextManageSecret),
+          userId,
+          locale,
+        ],
+      )
+    } else {
+      nextManageSecret = generateManageSecret()
+      const { rows: inserted } = await client.query(
+        `INSERT INTO push_subscriptions
+           (token_hash, platform, device_token, web_subscription, manage_secret_hash, user_id, locale)
+         VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)
+         RETURNING id`,
+        [
+          tokenHash,
+          platform,
+          canonicalToken,
+          platform === 'web' ? JSON.stringify(webSubscription) : null,
+          hashPushValue(nextManageSecret),
+          userId,
+          locale,
+        ],
+      )
+      subscriptionId = inserted[0].id
+    }
+
+    await replaceTopicPreferences(client, subscriptionId, cleanPrefs)
+    const savedPrefs = await loadPreferences(client, subscriptionId)
+
+    return {
+      subscriptionId: String(subscriptionId),
+      manageSecret: nextManageSecret,
+      preferences: savedPrefs,
+    }
+  })
+}
+
+/**
+ * تغییر تنظیمات بخش‌ها/دسته‌ها با بررسی manageSecret اختصاصی همان دستگاه.
+ */
+export async function updatePushPreferences({ subscriptionId, manageSecret, preferences, userId = null }) {
+  return withTransaction(async (client) => {
+    const cleanPrefs = await validatePreferences(preferences, client)
+    const { rows } = await client.query(
+      `SELECT id, manage_secret_hash
+         FROM push_subscriptions
+        WHERE id = $1 AND is_active = true
+        FOR UPDATE`,
+      [subscriptionId],
+    )
+    const row = rows[0]
+    if (!row) {
+      throw new HttpError(404, 'اشتراک دستگاه پیدا نشد یا غیرفعال است', { code: 'not_found' })
+    }
+    if (!secretsEqual(manageSecret, row.manage_secret_hash)) {
+      throw new HttpError(403, 'دسترسی تغییر تنظیمات این دستگاه مجاز نیست', { code: 'forbidden' })
+    }
+
+    await client.query(
+      `UPDATE push_subscriptions
+          SET user_id = coalesce($2, user_id),
+              last_seen_at = now(),
+              updated_at = now()
+        WHERE id = $1`,
+      [subscriptionId, userId],
+    )
+
+    await replaceTopicPreferences(client, subscriptionId, cleanPrefs)
+    return {
+      subscriptionId: String(subscriptionId),
+      preferences: await loadPreferences(client, subscriptionId),
+    }
+  })
+}
+
+/**
+ * غیرفعال‌سازی اشتراک دستگاه.
+ */
+export async function deactivatePushSubscription({ subscriptionId, manageSecret, platform, deviceToken }) {
+  if (subscriptionId && manageSecret) {
+    const { rows } = await query(
+      'SELECT id, manage_secret_hash FROM push_subscriptions WHERE id = $1 LIMIT 1',
+      [subscriptionId],
+    )
+    const row = rows[0]
+    if (!row) return { deactivated: false }
+    if (!secretsEqual(manageSecret, row.manage_secret_hash)) {
+      throw new HttpError(403, 'دسترسی لغو اشتراک این دستگاه مجاز نیست', { code: 'forbidden' })
+    }
+    await query(
+      'UPDATE push_subscriptions SET is_active = false, updated_at = now() WHERE id = $1',
+      [subscriptionId],
+    )
+    return { deactivated: true }
+  }
+
+  if (platform && deviceToken) {
+    const tokenHash = hashPushValue(`${platform}:${deviceToken}`)
+    const { rowCount } = await query(
+      'UPDATE push_subscriptions SET is_active = false, updated_at = now() WHERE token_hash = $1',
+      [tokenHash],
+    )
+    return { deactivated: rowCount > 0 }
+  }
+
+  throw new HttpError(422, 'شناسهٔ دستگاه یا توکن برای لغو اشتراک لازم است', {
+    code: 'validation_failed',
+  })
+}

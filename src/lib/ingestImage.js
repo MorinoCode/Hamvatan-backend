@@ -76,7 +76,7 @@ export class CoverImageError extends Error {
 const guardedLookup = (isAllowed) => (hostname, options, callback) => {
   lookup(hostname, { ...options, all: true }, (error, addresses) => {
     if (error) return callback(error)
-    const list = Array.isArray(addresses) ? addresses : [{ address: addresses, family: options.family }]
+    const list = addresses // all: true → always an array
     const blocked = list.find((entry) => !isAllowed(entry.address))
     if (blocked || !list.length) {
       return callback(new CoverImageError('blocked_address', 'نشانی تصویر به شبکهٔ داخلی اشاره می‌کند'))
@@ -103,7 +103,7 @@ function requestOnce(url, { timeoutMs, maxBytes }, isAllowed) {
         headers: { 'user-agent': 'HamvatanNewsIngest/2.0', accept: 'image/avif,image/webp,image/png,image/jpeg,*/*;q=0.5' },
       },
       (res) => {
-        const status = res.statusCode ?? 0
+        const status = res.statusCode
         if (status >= 300 && status < 400 && res.headers.location) {
           res.resume()
           resolve({ redirect: new URL(res.headers.location, url) })
@@ -174,6 +174,8 @@ export async function convertToWebp(buffer, settings = config.ingest.image) {
   try {
     image = sharp(buffer, { limitInputPixels: 40_000_000, failOn: 'error' })
     const meta = await image.metadata()
+    // defensive: no known input passes sharp's decode without dimensions, so untestable.
+    /* c8 ignore next */
     if (!meta.width || !meta.height) throw new Error('no dimensions')
   } catch {
     throw new CoverImageError('invalid_image', 'فایل دانلودشده تصویر معتبر نیست')

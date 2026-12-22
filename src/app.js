@@ -40,6 +40,7 @@ import { mediaRoutes } from './routes/media.js'
 import { newsRoutes } from './routes/news.js'
 import { newsIngestRoutes } from './routes/newsIngest.js'
 import { contentReportsRoutes } from './routes/contentReports.js'
+import { pushRoutes } from './routes/push.js'
 import { sitemapRoutes } from './routes/sitemap.js'
 import { taxonomyRoutes } from './routes/taxonomy.js'
 
@@ -325,6 +326,8 @@ export async function buildApp({ logger = true, readinessProbe = collectReadines
       await api.register(adRequestsRoutes, { prefix: '/ad-requests' })
       // هشدار جست‌وجوی ذخیره‌شده (بدون حساب کاربری، توکن داخل ایمیل).
       await api.register(alertsRoutes, { prefix: '/alerts' })
+      // پوش نوتیفیکیشن (Web Push + Capacitor Mobile FCM).
+      await api.register(pushRoutes, { prefix: '/push' })
       // گزارش عمومی و فقط‌خواندنی کمپین برای آگهی‌دهنده (توکن‌دار، بدون داده تماس).
       await api.register(adReportsRoutes, { prefix: '/ad-reports' })
       // گزارش تخلف محتوای عمومی (خبر/آگهی)؛ فقط ردیف گزارش می‌سازد.
@@ -333,6 +336,16 @@ export async function buildApp({ logger = true, readinessProbe = collectReadines
       await api.register(mediaRoutes)
       // پنل مدیریت (نقش admin) — کامل جدا از API عمومی، ولی همان دیتابیس.
       await api.register(adminRoutes, { prefix: '/admin' })
+
+      // خزنده‌ها پاسخ‌های JSON/خصوصی API را ایندکس نکنند، ولی تصاویر عمومی سایت
+      // (کاور خبر، لوگو، تصویر آگهی) برای og:image و image sitemap باز بمانند.
+      const PUBLIC_MEDIA_PREFIX = /^\/api\/media\/(?:news|businesses|classifieds|ads)\//
+      api.addHook('onSend', async (request, reply, payload) => {
+        if (!PUBLIC_MEDIA_PREFIX.test(request.url)) {
+          reply.header('X-Robots-Tag', 'noindex, nofollow')
+        }
+        return payload
+      })
     },
     { prefix: '/api' },
   )
