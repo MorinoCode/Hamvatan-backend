@@ -105,6 +105,12 @@ export function maskedIpv6(mapped, prefixBits = DEFAULT_IPV6_PREFIX) {
   return masked.map((value) => value.toString(16)).join(':')
 }
 
+/** کلید بر اساس آدرس IP خالص (بدون اعتماد به authUser، برای مسیرهای احراز هویت/توکن). */
+export function ipRateLimitKey(request, { prefixBits = DEFAULT_IPV6_PREFIX } = {}) {
+  const identity = `ip:${normalizeAddressForRateLimit(request?.ip, { prefixBits })}`
+  return createHash('sha256').update(identity).digest('hex').slice(0, 40)
+}
+
 /** کلید نهایی: «کاربر اگر هست، وگرنه آدرس» — همیشه hash‌شده و کوتاه. */
 export function rateLimitKey(request, { prefixBits = DEFAULT_IPV6_PREFIX } = {}) {
   const userId = request?.authUser?.id

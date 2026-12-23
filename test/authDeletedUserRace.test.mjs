@@ -47,7 +47,7 @@ async function api(method, url, { body, cookie, headers = {} } = {}) {
   } catch {
     parsed = null
   }
-  return { status: response.statusCode, body: parsed }
+  return { status: response.statusCode, body: parsed, headers: response.headers }
 }
 
 async function signup(email, extra = {}) {
@@ -73,6 +73,7 @@ async function enableTwoFactor(email, cookie) {
     body: { code: totpFor(setup.body.secret, email).generate() },
   })
   assert.equal(enabled.status, 200, JSON.stringify(enabled.body))
+  return enabled.headers?.['set-cookie'] ? cookieOf(enabled) : cookie
 }
 
 before(async () => {
@@ -83,8 +84,8 @@ before(async () => {
     const user = await signup(email)
     cookies[key] = user.cookie
   }
-  await enableTwoFactor(EMAILS.disable, cookies.disable)
-  await enableTwoFactor(EMAILS.stepUp, cookies.stepUp)
+  cookies.disable = await enableTwoFactor(EMAILS.disable, cookies.disable)
+  cookies.stepUp = await enableTwoFactor(EMAILS.stepUp, cookies.stepUp)
 
   await query(`
     CREATE OR REPLACE FUNCTION test_race_delete_user() RETURNS trigger AS $$
@@ -173,6 +174,7 @@ test('a session lost before the step-up write answers 401 instead of pretending 
     body: { code: totpFor(setup.body.secret, EMAILS.session).generate() },
   })
   assert.equal(enabled.status, 200, JSON.stringify(enabled.body))
+  cookies.session = enabled.headers?.['set-cookie'] ? cookieOf(enabled) : cookies.session
 
   // حالا تریگر را مسلح می‌کنیم: نشست در همین درخواست step-up از بین می‌رود.
   await query(
@@ -194,7 +196,7 @@ test('a session lost before the step-up write answers 401 instead of pretending 
   assert.equal(response.body.code, 'unauthorized')
 
   const sessions = await query(
-    'SELECT count(*)::int AS n FROM user_sessions WHERE user_id = (SELECT id FROM users WHERE email = $1)',
+    'SELECT count(*)::int AS n FROM user_sessions WHERE user_id = (SELECT id FROM users WHERE email = $1) AND revoked_at IS NULL',
     [EMAILS.session],
   )
   assert.equal(sessions.rows[0].n, 0, 'the racing session must really be gone')

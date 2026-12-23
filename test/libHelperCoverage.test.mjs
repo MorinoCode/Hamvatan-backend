@@ -168,7 +168,7 @@ test('removing an already archived news records that nothing was removed', async
     id: report.id,
     action: 'remove',
     note: null,
-    request: { authUser: { id: adminId } },
+    request: { authUser: { id: adminId, role: 'admin' } },
   })
   assert.equal(resolved.actionTaken, 'none')
   assert.equal(resolved.status, 'resolved')
@@ -183,7 +183,7 @@ test('removing a published news archives it and logs a null note', async () => {
     id: report.id,
     action: 'remove',
     note: null,
-    request: { authUser: { id: adminId } },
+    request: { authUser: { id: adminId, role: 'admin' } },
   })
   assert.equal(resolved.actionTaken, 'removed')
 

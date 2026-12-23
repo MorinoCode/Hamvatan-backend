@@ -67,8 +67,27 @@ export function planVariant(requestedWidth, naturalWidth) {
   return { width: Math.min(requestedWidth, natural) }
 }
 
+const ENCODE_MAX_PIXELS = 4096 * 4096
+const MAX_CONCURRENT_VARIANTS = 4
+let activeVariantJobs = 0
+const variantWaiters = []
+
+async function withVariantSlot(task) {
+  if (activeVariantJobs >= MAX_CONCURRENT_VARIANTS) {
+    await new Promise((resolve) => variantWaiters.push(resolve))
+  }
+  activeVariantJobs += 1
+  try {
+    return await task()
+  } finally {
+    activeVariantJobs = Math.max(0, activeVariantJobs - 1)
+    const next = variantWaiters.shift()
+    if (next) next()
+  }
+}
+
 function encode(buffer, width, format) {
-  const pipeline = sharp(buffer, { failOn: 'none' })
+  const pipeline = sharp(buffer, { failOn: 'none', limitInputPixels: ENCODE_MAX_PIXELS })
     .rotate() // EXIF orientation
     .resize({ width, withoutEnlargement: true })
 
@@ -79,6 +98,8 @@ function encode(buffer, width, format) {
 }
 
 const inflight = new Map()
+const failedVariantCache = new Map()
+const FAILED_VARIANT_TTL_MS = 60_000
 
 /** مسیر نسخه را برمی‌گرداند؛ اگر نبود از فایل اصلی می‌سازد و کش می‌کند. */
 export async function ensureVariant(
@@ -95,6 +116,11 @@ export async function ensureVariant(
   if (!plan) throw new Error('unsupported variant width')
 
   const target = path.join(dir, variantFileName(fileName, requestedWidth, format))
+  const failedAt = failedVariantCache.get(target)
+  if (failedAt && Date.now() - failedAt < FAILED_VARIANT_TTL_MS) {
+    throw new Error('variant encoding recently failed')
+  }
+
   const existing = await stat(target).catch(() => null)
   if (existing?.isFile()) return target
 
@@ -102,7 +128,7 @@ export async function ensureVariant(
   const pending = inflight.get(target)
   if (pending) return pending
 
-  const promise = (async () => {
+  const promise = withVariantSlot(async () => {
     const source = await readFile(path.join(dir, fileName))
     const data = await encode(source, plan.width, format)
     await mkdir(dir, { recursive: true })
@@ -110,7 +136,13 @@ export async function ensureVariant(
       if (error.code !== 'EEXIST') throw error
     })
     return target
-  })().finally(() => inflight.delete(target))
+  })
+    .catch((err) => {
+      if (failedVariantCache.size >= 500) failedVariantCache.clear()
+      failedVariantCache.set(target, Date.now())
+      throw err
+    })
+    .finally(() => inflight.delete(target))
 
   inflight.set(target, promise)
   return promise
@@ -127,7 +159,7 @@ export async function storedImageWidth(
   const cached = widthCache.get(fileName)
   if (cached) return cached
 
-  const meta = await sharp(path.join(dir, fileName)).metadata()
+  const meta = await sharp(path.join(dir, fileName), { limitInputPixels: ENCODE_MAX_PIXELS }).metadata()
   // عرض تعریف‌نشده یعنی فایل قابل رمزگشایی نیست؛ `ensureVariant` همان را به
   // خطای «تصویر خواندنی نیست» تبدیل می‌کند.
   // sharp برای همهٔ فرمت‌های آپلود (png/jpeg/webp/avif) این شیء را پر می‌کند و

@@ -139,12 +139,18 @@ export async function retryOutboxNotification({
     })
   }
 
-  await runQuery(
+  const updated = await runQuery(
     `UPDATE notification_outbox
         SET status = 'queued', attempts = 0, next_attempt_at = now(), updated_at = now()
-      WHERE id = $1`,
-    [id],
+      WHERE id = $1 AND status = ANY($2::text[])
+      RETURNING id`,
+    [id, RETRYABLE_STATUSES],
   )
+  if (updated.rowCount === 0) {
+    throw new HttpError(409, 'فقط اعلان ناموفق یا ردشده را می‌توان دوباره فرستاد', {
+      code: 'not_retryable',
+    })
+  }
 
   await recordAudit({
     request,

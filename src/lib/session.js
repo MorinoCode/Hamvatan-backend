@@ -19,8 +19,10 @@ export function normalizeIp(value) {
   return isIP(candidate) ? candidate : null
 }
 
+const SESSION_TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,128}$/
+
 const SESSION_SELECT = `
-  SELECT s.id, s.user_id, s.last_used_at, s.step_up_until,
+  SELECT s.id, s.user_id, s.last_used_at, s.step_up_until, s.mfa_verified_at,
          u.id AS account_id, u.email, u.display_name, u.role, u.totp_enabled_at,
          u.email_verified_at, u.created_at
     FROM user_sessions s
@@ -31,22 +33,33 @@ const SESSION_SELECT = `
      AND u.status = 'active'
 `
 
-export async function issueSession({ userId, ip, userAgent }) {
+export async function issueSession({ userId, ip, userAgent, mfaVerified = false, runQuery = query }) {
   const token = createSessionToken()
   const tokenHash = hashSessionToken(token)
-  const { rows } = await query(
-    `INSERT INTO user_sessions (user_id, token_hash, ip_address, user_agent, expires_at)
-     VALUES ($1, $2, $3, $4, now() + ($5 || ' days')::interval)
+  const { rows } = await runQuery(
+    `INSERT INTO user_sessions (user_id, token_hash, ip_address, user_agent, expires_at, mfa_verified_at)
+     VALUES ($1, $2, $3, $4, now() + ($5 || ' days')::interval, CASE WHEN $6 THEN now() ELSE NULL END)
      RETURNING id, expires_at`,
-    [userId, tokenHash, normalizeIp(ip), userAgent ? String(userAgent).slice(0, 300) : null, String(config.session.ttlDays)],
+    [
+      userId,
+      tokenHash,
+      normalizeIp(ip),
+      userAgent ? String(userAgent).slice(0, 300) : null,
+      String(config.session.ttlDays),
+      Boolean(mfaVerified),
+    ],
   )
-  return { token, session: rows[0] }
+  return { token, tokenHash, session: rows[0] }
 }
 
 /** نشست معتبر را از کوکی می‌خواند و روی request می‌گذارد. توکن هیچ‌وقت لاگ نمی‌شود. */
 export async function attachSession(request, reply) {
   const token = request.cookies?.[config.session.cookieName]
   if (!token) return
+  if (typeof token !== 'string' || !SESSION_TOKEN_PATTERN.test(token)) {
+    reply?.clearCookie?.(config.session.cookieName, { path: '/' })
+    return
+  }
 
   const tokenHash = hashSessionToken(token)
   const { rows } = await query(SESSION_SELECT, [tokenHash])
@@ -67,7 +80,7 @@ export async function attachSession(request, reply) {
     emailVerified: Boolean(row.email_verified_at),
     createdAt: row.created_at,
     // پنل از همین دو فیلد برای «۲FA اجباری» و «تأیید مجدد» استفاده می‌کند.
-    twoFactorEnabled: Boolean(row.totp_enabled_at),
+    twoFactorEnabled: Boolean(row.totp_enabled_at && row.mfa_verified_at),
     stepUpUntil: row.step_up_until ?? null,
   }
   request.sessionTokenHash = tokenHash
@@ -78,13 +91,13 @@ export async function attachSession(request, reply) {
   }
 }
 
-export async function revokeSession(tokenHash) {
+export async function revokeSession(tokenHash, { runQuery = query } = {}) {
   if (!tokenHash) return
-  await query('UPDATE user_sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL', [tokenHash])
+  await runQuery('UPDATE user_sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL', [tokenHash])
 }
 
-export async function revokeAllSessions(userId) {
-  await query('UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [userId])
+export async function revokeAllSessions(userId, { runQuery = query } = {}) {
+  await runQuery('UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [userId])
 }
 
 export function sessionCookieOptions() {

@@ -41,7 +41,7 @@ async function api(method, url, { body, auth = true } = {}) {
   } catch {
     parsed = null
   }
-  return { status: response.statusCode, body: parsed }
+  return { status: response.statusCode, body: parsed, headers: response.headers }
 }
 
 function codeNow() {
@@ -80,6 +80,7 @@ test('enabling two-factor with a live code works once and rejects a second attem
   const enabled = await api('POST', '/api/auth/2fa/enable', { body: { code: codeNow() } })
   assert.equal(enabled.status, 200, JSON.stringify(enabled.body))
   assert.equal(enabled.body.ok, true)
+  cookie = cookieOf(enabled)
 
   const again = await api('POST', '/api/auth/2fa/enable', { body: { code: codeNow() } })
   assert.equal(again.status, 409, JSON.stringify(again.body))

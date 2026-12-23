@@ -202,6 +202,7 @@ test('2FA setup, wrong code, enable, login challenge, TOTP and recovery code', a
   const code = totpFor(secret, EMAIL).generate()
   const enabled = await api('POST', '/auth/2fa/enable', { body: { code }, cookie })
   assert.equal(enabled.status, 200, JSON.stringify(enabled.body))
+  cookie = sessionCookie(enabled) ?? cookie
 
   const alreadyEnabled = await api('POST', '/auth/2fa/setup', { cookie })
   assert.equal(alreadyEnabled.status, 409)

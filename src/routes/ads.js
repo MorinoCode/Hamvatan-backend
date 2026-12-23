@@ -6,6 +6,7 @@ import { recordAdEventSuppressed } from '../lib/metrics.js'
 import { HttpError } from '../lib/httpError.js'
 import { isOriginAllowed } from '../lib/origin.js'
 import { parseBody, parseQuery, pickString, SLUG_PATTERN } from '../lib/queryParams.js'
+import { normalizeAddressForRateLimit } from '../lib/rateLimitKey.js'
 import { toAdItem } from '../lib/serialize.js'
 import { sanitizePlainText } from '../lib/sanitize.js'
 
@@ -128,23 +129,29 @@ async function resolvePlacementId(creativeId, placementCode) {
       `SELECT p.id
          FROM ad_creative_placements cp
          JOIN ad_placements p ON p.id = cp.placement_id
-        WHERE cp.creative_id = $1 AND p.code = $2`,
+        WHERE cp.creative_id = $1 AND p.code = $2 AND p.is_active`,
       [creativeId, placementCode],
     )
     if (rows[0]) return rows[0].id
   }
 
   const { rows } = await query(
-    'SELECT placement_id FROM ad_creative_placements WHERE creative_id = $1 ORDER BY placement_id LIMIT 1',
+    `SELECT cp.placement_id
+       FROM ad_creative_placements cp
+       JOIN ad_placements p ON p.id = cp.placement_id
+      WHERE cp.creative_id = $1 AND p.is_active
+      ORDER BY cp.placement_id
+      LIMIT 1`,
     [creativeId],
   )
   return rows[0]?.placement_id ?? null
 }
 
-/** کلید dedupe: یک بازدید (IP + آگهی + جایگاه + نوع) در پنجره یکی حساب می‌شود. */
+/** کلید dedupe: یک بازدید (IP/64 + آگهی + جایگاه + نوع) در پنجره یکی حساب می‌شود. */
 function dedupeKey({ ip, creativeId, placementId, kind }) {
+  const addr = normalizeAddressForRateLimit(ip)
   return createHash('sha256')
-    .update(`${ip}|${creativeId}|${placementId}|${kind}`)
+    .update(`${addr}|${creativeId}|${placementId}|${kind}`)
     .digest('hex')
 }
 

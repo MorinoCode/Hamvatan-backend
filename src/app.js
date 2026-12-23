@@ -20,8 +20,16 @@ import {
   recordSecurityEvent,
 } from './lib/metrics.js'
 import { isOriginAllowed } from './lib/origin.js'
-import { CSRF_COOKIE, CSRF_HEADER, createCsrfToken, isCrossSiteRequest } from './lib/csrf.js'
-import { rateLimitKey } from './lib/rateLimitKey.js'
+import {
+  CSRF_COOKIE,
+  CSRF_HEADER,
+  createCsrfToken,
+  csrfCookieOptions,
+  csrfTokenIsValid,
+  isBoundCsrfToken,
+  isCrossSiteRequest,
+} from './lib/csrf.js'
+import { ipRateLimitKey, rateLimitKey } from './lib/rateLimitKey.js'
 import { PostgresRateLimitStore } from './lib/rateLimitStore.js'
 import { maskRequestUrl, redactSecrets } from './lib/secrets.js'
 import { attachSession } from './lib/session.js'
@@ -149,7 +157,8 @@ export async function buildApp({ logger = true, readinessProbe = collectReadines
 
   // لایه دوم ضد CSRF: هر درخواست تغییردهنده وضعیت باید از مبدأ مجاز آمده باشد.
   // لایه سوم: مرورگر برای درخواست از سایت دیگر `Sec-Fetch-Site: cross-site`
-  // می‌فرستد (جعل‌شدنی نیست)؛ حتی اگر allowlist مبدأ روزی اشتباه شود، این می‌گیرد.
+  // می‌فرستد (جعل‌شدنی نیست)؛ همچنین فرم‌های قدیمی بدون Origin/Sec-Fetch-Site
+  // با بررسی Referer و Content-Type کنترل می‌شوند.
   app.addHook('onRequest', async (request) => {
     if (SAFE_METHODS.has(request.method)) return
     if (isCrossSiteRequest(request.headers['sec-fetch-site'])) {
@@ -158,26 +167,55 @@ export async function buildApp({ logger = true, readinessProbe = collectReadines
     if (!isOriginAllowed(request.headers.origin)) {
       throw new HttpError(403, 'مبدأ درخواست مجاز نیست', { code: 'origin_not_allowed' })
     }
+    if (!request.headers.origin && request.headers.referer) {
+      let refOrigin = ''
+      try {
+        refOrigin = new URL(request.headers.referer).origin
+      } catch {
+        throw new HttpError(403, 'مبدأ درخواست مجاز نیست', { code: 'origin_not_allowed' })
+      }
+      if (!isOriginAllowed(refOrigin)) {
+        throw new HttpError(403, 'مبدأ درخواست مجاز نیست', { code: 'origin_not_allowed' })
+      }
+    }
   })
 
   // شناسه کاربر از کوکی HttpOnly خوانده می‌شود (هیچ توکنی در localStorage نیست).
   app.decorateRequest('authUser', null)
   app.decorateRequest('sessionTokenHash', null)
   app.addHook('onRequest', async (request, reply) => {
+    const cleanPath = request.url.split('?')[0]
+    if (cleanPath === '/api/health/live') {
+      if (request.headers.cookie) {
+        await attachSession(request, reply).catch(() => {})
+      }
+      return
+    }
+
     await attachSession(request, reply)
 
+    if (!SAFE_METHODS.has(request.method) && request.sessionTokenHash) {
+      const contentType = String(request.headers['content-type'] ?? '').toLowerCase()
+      const isSimpleForm =
+        contentType.startsWith('application/x-www-form-urlencoded') ||
+        contentType.startsWith('text/plain')
+      if (isSimpleForm && !csrfTokenIsValid(request)) {
+        throw new HttpError(403, 'نشانهٔ امنیتی (CSRF) نامعتبر است؛ صفحه را تازه کنید', {
+          code: 'csrf_token_invalid',
+        })
+      }
+    }
+
     // توکن double-submit: کوکی خواندنی برای پنل؛ هدرش را کلاینت می‌فرستد.
-    // فقط روی /auth/me صادر می‌شود (تماس اول پنل) تا بقیه‌ی پاسخ‌ها کوکی
-    // اضافه نگیرند و ترتیب set-cookie عوض نشود.
-    const isMeEndpoint = request.url.split('?')[0].endsWith('/auth/me')
-    if (isMeEndpoint && !request.cookies?.[CSRF_COOKIE]) {
-      reply.setCookie(CSRF_COOKIE, createCsrfToken(), {
-        path: '/',
-        sameSite: 'lax',
-        httpOnly: false,
-        secure: config.isProduction,
-        maxAge: 12 * 60 * 60,
-      })
+    // روی /auth/me در صورت نبود یا ناهماهنگی با نشست فعلی صادر/چرخش می‌شود.
+    if (cleanPath.endsWith('/auth/me')) {
+      const existingCsrf = request.cookies?.[CSRF_COOKIE]
+      const needsIssue =
+        !existingCsrf ||
+        (request.sessionTokenHash && !isBoundCsrfToken(existingCsrf, request.sessionTokenHash))
+      if (needsIssue) {
+        reply.setCookie(CSRF_COOKIE, createCsrfToken(request.sessionTokenHash), csrfCookieOptions())
+      }
     }
   })
 
@@ -256,57 +294,105 @@ export async function buildApp({ logger = true, readinessProbe = collectReadines
 
   await app.register(
     async (api) => {
-      // liveness به دیتابیس دست نمی‌زند: در قطعی DB هم پروسه «زنده» است.
-      api.get('/health/live', async () => livenessPayload())
-
-      api.get('/health/ready', async (_request, reply) => {
-        const payload = await readinessProbe()
-        return reply.code(payload.status === 'ok' ? 200 : 503).send(payload)
-      })
-
-      // سازگاری عقب‌رو: همان readiness با کد وضعیت متناظر.
-      api.get('/health', async (_request, reply) => {
-        const payload = await readinessProbe()
-        return reply.code(payload.status === 'ok' ? 200 : 503).send(payload)
-      })
-
-      // هشدار SLO جدا از readiness است: عبور از SLO صف، سرویس را «ناآماده»
-      // نمی‌کند ولی مانیتور باید ۵۰۳ را صفحه‌بندی کند (body شامل alertها است).
-      api.get('/health/slo', async (_request, reply) => {
-        const report = sloProbe(await readinessProbe())
-        return reply.code(report.status === 'ok' ? 200 : 503).send(report)
-      })
-
-      // خروجی متریک برای scrape (Prometheus). بدون METRICS_TOKEN مسیر وجود
-      // ندارد (۴۰۴)؛ با توکن اشتباه ۴۰۱ و بدنه‌ی هیچ داده‌ای برنمی‌گرداند.
-      api.get('/metrics', async (request, reply) => {
-        if (!config.metrics.token) {
-          throw new HttpError(404, 'مسیر یافت نشد', { code: 'not_found' })
-        }
-
+      const hasValidMetricsToken = (request) => {
+        if (!config.metrics.token) return false
         const authorization = String(request.headers.authorization ?? '')
         const provided = authorization.startsWith('Bearer ')
           ? authorization.slice('Bearer '.length).trim()
           : String(request.headers['x-metrics-token'] ?? '')
+        return metricsTokenMatches(provided, config.metrics.token)
+      }
 
-        if (!metricsTokenMatches(provided, config.metrics.token)) {
-          throw new HttpError(401, 'توکن متریک نامعتبر است', { code: 'unauthorized' })
+      let cachedReadiness = null
+      let cachedReadinessAt = 0
+      let readinessInFlight = null
+      const readHealthSnapshot = async () => {
+        const useCache = config.isProduction && readinessProbe === collectReadiness
+        if (useCache && cachedReadiness && Date.now() - cachedReadinessAt < 5000) {
+          return cachedReadiness
         }
-
-        const body = prometheusText(collectMetrics(), {
-          version: APP_VERSION,
-          pool: {
-            total: pool.totalCount,
-            idle: pool.idleCount,
-            waiting: pool.waitingCount,
-          },
+        if (useCache && readinessInFlight) return readinessInFlight
+        const task = Promise.resolve(readinessProbe()).then((payload) => {
+          if (useCache) {
+            cachedReadiness = payload
+            cachedReadinessAt = Date.now()
+          }
+          readinessInFlight = null
+          return payload
+        }, (err) => {
+          readinessInFlight = null
+          throw err
         })
+        if (useCache) readinessInFlight = task
+        return task
+      }
 
-        return reply
-          .type('text/plain; version=0.0.4; charset=utf-8')
-          .header('Cache-Control', 'no-store')
-          .send(body)
-      })
+      // liveness به دیتابیس دست نمی‌زند: در قطعی DB هم پروسه «زنده» است.
+      api.get('/health/live', async () => livenessPayload())
+
+      const sendReadiness = async (request, reply) => {
+        const payload = await readHealthSnapshot()
+        const code = payload.status === 'ok' ? 200 : 503
+        const detailed = !config.isProduction || hasValidMetricsToken(request)
+        return reply.code(code).send(detailed ? payload : { status: payload.status })
+      }
+
+      api.get(
+        '/health/ready',
+        { config: { rateLimit: { max: 60, timeWindow: '1 minute', keyGenerator: ipRateLimitKey } } },
+        sendReadiness,
+      )
+
+      // سازگاری عقب‌رو: همان readiness با کد وضعیت متناظر.
+      api.get(
+        '/health',
+        { config: { rateLimit: { max: 60, timeWindow: '1 minute', keyGenerator: ipRateLimitKey } } },
+        sendReadiness,
+      )
+
+      // هشدار SLO جدا از readiness است: در تولید فقط با METRICS_TOKEN در دسترس است.
+      api.get(
+        '/health/slo',
+        { config: { rateLimit: { max: 60, timeWindow: '1 minute', keyGenerator: ipRateLimitKey } } },
+        async (request, reply) => {
+          const allowed = config.isProduction ? hasValidMetricsToken(request) : !config.metrics.token || hasValidMetricsToken(request)
+          if (!allowed) {
+            throw new HttpError(404, 'مسیر یافت نشد', { code: 'not_found' })
+          }
+          const report = sloProbe(await readHealthSnapshot())
+          return reply.code(report.status === 'ok' ? 200 : 503).send(report)
+        },
+      )
+
+      // خروجی متریک برای scrape (Prometheus). بدون METRICS_TOKEN مسیر وجود
+      // ندارد (۴۰۴)؛ با توکن اشتباه ۴۰۱ و بدنه‌ی هیچ داده‌ای برنمی‌گرداند.
+      api.get(
+        '/metrics',
+        { config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: ipRateLimitKey } } },
+        async (request, reply) => {
+          if (!config.metrics.token) {
+            throw new HttpError(404, 'مسیر یافت نشد', { code: 'not_found' })
+          }
+
+          if (!hasValidMetricsToken(request)) {
+            throw new HttpError(401, 'توکن متریک نامعتبر است', { code: 'unauthorized' })
+          }
+
+          const body = prometheusText(collectMetrics(), {
+            version: APP_VERSION,
+            pool: {
+              total: pool.totalCount,
+              idle: pool.idleCount,
+              waiting: pool.waitingCount,
+            },
+          })
+
+          return reply
+            .type('text/plain; version=0.0.4; charset=utf-8')
+            .header('Cache-Control', 'no-store')
+            .send(body)
+        },
+      )
 
       await api.register(authRoutes, { prefix: '/auth' })
       await api.register(newsRoutes, { prefix: '/news' })

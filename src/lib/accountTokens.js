@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { query as dbQuery } from '../db/pool.js'
+import { query as dbQuery, withTransaction } from '../db/pool.js'
 
 // توکن بازیابی حساب: مقدار تصادفی ۳۲ بایتی در لینک ایمیل، فقط SHA-256 آن در
 // `account_tokens`. مصرف با UPDATE شرطی انجام می‌شود تا یک‌بارمصرفی حتی با
@@ -27,15 +27,8 @@ function assertPurpose(purpose) {
  * کسی نتواند با درخواست تکراری صندوق ایمیل کاربر را پر کند (روت همچنان پاسخ
  * یکسان می‌دهد).
  */
-export async function issueAccountToken({
-  userId,
-  purpose,
-  ttlMinutes,
-  ip = null,
-  minIntervalSeconds = 60,
-  runQuery = dbQuery,
-}) {
-  assertPurpose(purpose)
+async function issueAccountTokenWithQuery(runQuery, { userId, purpose, ttlMinutes, ip, minIntervalSeconds }) {
+  await runQuery(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`account_token:${userId}:${purpose}`])
 
   if (minIntervalSeconds > 0) {
     const { rows: recent } = await runQuery(
@@ -65,6 +58,28 @@ export async function issueAccountToken({
   return token
 }
 
+export async function issueAccountToken({
+  userId,
+  purpose,
+  ttlMinutes,
+  ip = null,
+  minIntervalSeconds = 60,
+  runQuery = dbQuery,
+}) {
+  assertPurpose(purpose)
+
+  if (runQuery !== dbQuery) {
+    return issueAccountTokenWithQuery(runQuery, { userId, purpose, ttlMinutes, ip, minIntervalSeconds })
+  }
+
+  return withTransaction((client) =>
+    issueAccountTokenWithQuery(
+      (text, params) => client.query(text, params),
+      { userId, purpose, ttlMinutes, ip, minIntervalSeconds },
+    ),
+  )
+}
+
 /**
  * توکن را مصرف می‌کند و شناسه کاربر را برمی‌گرداند؛ null یعنی نامعتبر/منقضی/مصرف‌شده.
  * UPDATE اتمیک است، پس هیچ‌گاه دو مصرف موفق از یک توکن ممکن نیست.
@@ -78,13 +93,16 @@ export async function consumeAccountToken({ token, purpose, runQuery = dbQuery }
   const hashValue = hashAccountToken(value)
 
   const { rows } = await runQuery(
-    `UPDATE account_tokens
+    `UPDATE account_tokens t
         SET consumed_at = now()
-      WHERE token_hash = ANY($1)
-        AND purpose = $2
-        AND consumed_at IS NULL
-        AND expires_at > now()
-      RETURNING user_id`,
+       FROM users u
+      WHERE t.user_id = u.id
+        AND u.status = 'active'
+        AND t.token_hash = ANY($1)
+        AND t.purpose = $2
+        AND t.consumed_at IS NULL
+        AND t.expires_at > now()
+      RETURNING t.user_id`,
     [[hashValue, hashAccountToken(value.replace('v1$', ''))], purpose],
   )
 

@@ -143,24 +143,30 @@ export async function loadManagedRow(kind, token, client = { query }, { forUpdat
  * Rotate the management token for a listing.
  * Called when user clicks the emailed manage link or requests rotation.
  */
-export async function rotateManagementToken(kind, token, client = { query }) {
+export async function rotateManagementToken(kind, token) {
   const table = tableFor(kind)
-  // public_token ستون uuid است و مسیرها فقط UUID با خط‌تیره می‌پذیرند (LISTING_TOKEN_PATTERN)؛
-  // hex خام در پاسخ بدون خط‌تیره برمی‌گشت و لینک جدید ۴۰۴ می‌داد.
   const newToken = randomUUID()
   const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) // 30 days
 
-  const { rows } = await client.query(
-    `UPDATE ${table}
-       SET public_token = $1,
-           manage_token_expires_at = $2,
-           updated_at = now()
-     WHERE public_token = $3
-     RETURNING id`,
-    [newToken, expiresAt, token],
-  )
+  await withTransaction(async (client) => {
+    const row = await loadManagedRow(kind, token, client, { forUpdate: true })
+    if (row.closed_at) throw conflict('این آگهی بسته شده است و لینک آن قابل تمدید نیست', 'listing_closed')
+    if (row.status === 'rejected') {
+      throw conflict('این آگهی رد شده است و لینک آن قابل تمدید نیست', 'listing_rejected')
+    }
 
-  if (!rows[0]) throw invalidToken()
+    const { rows } = await client.query(
+      `UPDATE ${table}
+          SET public_token = $1,
+              manage_token_expires_at = $2,
+              updated_at = now()
+        WHERE id = $3
+        RETURNING id`,
+      [newToken, expiresAt, row.id],
+    )
+    if (!rows[0]) throw invalidToken()
+  })
+
   return { token: newToken, expiresAt: expiresAt.toISOString() }
 }
 
@@ -327,12 +333,12 @@ export async function editManagedListing(kind, token, body) {
           employment_type = $6, company_name = $7, contact_email = $8,
           apply_url = $9, salary_min = $10, salary_max = $11, contact_phone = $12,
           status = 'pending_review', reviewed_at = NULL, reviewed_by = NULL,
-          updated_at = now()${expiresAtClause}`
+          version = version + 1, updated_at = now()${expiresAtClause}`
       : `SET title = $2, description = $3, category_id = $4, location_id = $5,
           price_type = $6, price_amount = $7, contact_name = $8,
           contact_email = $9, contact_phone = $10,
           status = 'pending_review', reviewed_at = NULL, reviewed_by = NULL,
-          updated_at = now()${expiresAtClause}`
+          version = version + 1, updated_at = now()${expiresAtClause}`
 
     await client.query(
       `UPDATE ${tableFor(kind)} ${setClause} WHERE id = $1`,
@@ -369,8 +375,10 @@ export async function renewManagedListing(kind, token) {
       `UPDATE ${table}
           SET status = 'active',
               published_at = now(),
-              expires_at = greatest(coalesce(expires_at, now()), now())
-                           + ($2::int * interval '1 day'),
+              expires_at = LEAST(
+                greatest(coalesce(expires_at, now()), now()) + ($2::int * interval '1 day'),
+                now() + interval '90 days'
+              ),
               renewed_at = now(), updated_at = now()
         WHERE id = $1`,
       [row.id, RENEWAL_DAYS],

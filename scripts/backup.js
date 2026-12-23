@@ -144,7 +144,7 @@ async function backupUploads({ base, keyFile }) {
 
   let payload = await readFile(rawPath)
   let filePath = rawPath
-  let encrypted = false
+  let encryption = null
 
   if (keyFile) {
     const passphrase = (await readFile(keyFile, 'utf8')).replace(/\r?\n$/, '')
@@ -154,7 +154,13 @@ async function backupUploads({ base, keyFile }) {
     await chmodSafe(filePath, 0o600)
     await unlink(rawPath)
     payload = encryptedPayload.data
-    encrypted = true
+    encryption = {
+      cipher: encryptedPayload.cipher,
+      salt: encryptedPayload.salt,
+      iv: encryptedPayload.iv,
+      tag: encryptedPayload.tag,
+      keyFile: path.basename(keyFile),
+    }
   } else {
     console.log('! آرشیو آپلود رمز نشده است؛ فقط برای محیط غیرتولیدی یا سیاست صریح مجاز است.')
   }
@@ -167,12 +173,14 @@ async function backupUploads({ base, keyFile }) {
     files: files.length,
     bytes: payload.length,
     sha256: digest,
-    encrypted,
+    encrypted: Boolean(encryption),
+    encryption,
   }
 }
 
 async function main() {
-  await mkdir(outDir, { recursive: true })
+  if (process.platform !== 'win32') process.umask(0o077)
+  await mkdir(outDir, { recursive: true, mode: 0o700 })
   await chmodSafe(outDir, 0o700)
 
   const sourceDb = decodeURIComponent(new URL(config.databaseUrl).pathname.replace(/^\//, ''))

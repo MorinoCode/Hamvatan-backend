@@ -9,7 +9,10 @@ const JPEG_SOF = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 
 function pngSize(buffer) {
   if (buffer.length < 24 || !buffer.subarray(0, 8).equals(PNG_SIGNATURE)) return null
   if (buffer.toString('ascii', 12, 16) !== 'IHDR') return null
-  return { mime: 'image/png', ext: 'png', width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) }
+  const width = buffer.readUInt32BE(16)
+  const height = buffer.readUInt32BE(20)
+  if (!width || !height) return null
+  return { mime: 'image/png', ext: 'png', width, height }
 }
 
 function jpegSize(buffer) {

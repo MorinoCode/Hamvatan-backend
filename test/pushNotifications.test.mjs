@@ -55,8 +55,8 @@ before(async () => {
   const rawSid = randomBytes(32).toString('hex')
   const hashSid = createHash('sha256').update(rawSid).digest('hex')
   await query(
-    `INSERT INTO user_sessions (user_id, token_hash, expires_at)
-     VALUES ($1, $2, now() + interval '1 day')`,
+    `INSERT INTO user_sessions (user_id, token_hash, expires_at, step_up_until)
+     VALUES ($1, $2, now() + interval '1 day', now() + interval '1 hour')`,
     [adminUserId, hashSid],
   )
   adminCookie = `tillsamans_sid=${rawSid}`

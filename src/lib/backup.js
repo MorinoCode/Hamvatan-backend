@@ -50,10 +50,20 @@ export function decryptBuffer(encrypted, passphrase) {
   if (typeof passphrase !== 'string' || passphrase.length < MIN_PASSPHRASE_LENGTH) {
     throw new Error(`عبارت عبور پشتیبان باید حداقل ${MIN_PASSPHRASE_LENGTH} کاراکتر باشد`)
   }
+  if (typeof encrypted.salt !== 'string' || typeof encrypted.iv !== 'string' || typeof encrypted.tag !== 'string') {
+    throw new Error('متادیتای رمزنگاری فایل پشتیبان ناقص است')
+  }
 
-  const key = scryptSync(passphrase, Buffer.from(encrypted.salt, 'base64'), 32)
-  const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(encrypted.iv, 'base64'))
-  decipher.setAuthTag(Buffer.from(encrypted.tag, 'base64'))
+  const salt = Buffer.from(encrypted.salt, 'base64')
+  const iv = Buffer.from(encrypted.iv, 'base64')
+  const tag = Buffer.from(encrypted.tag, 'base64')
+  if (salt.length !== 16 || iv.length !== 12 || tag.length !== 16) {
+    throw new Error('طول salt، IV یا tag رمزنگاری معتبر نیست')
+  }
+
+  const key = scryptSync(passphrase, salt, 32)
+  const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 })
+  decipher.setAuthTag(tag)
   // اگر فایل دست‌کاری شده باشد، final() خطای authentication می‌دهد.
   return Buffer.concat([decipher.update(encrypted.data), decipher.final()])
 }
@@ -80,18 +90,41 @@ export function selectExpiredBackups(entries, { retentionDays, minKeep = 3, now 
  * env اتصال pg_dump/pg_restore را از URL می‌سازد تا رمز عبور در argv
  * (قابل دیدن با ps برای کاربران دیگر) قرار نگیرد.
  */
+const SAFE_CHILD_ENV_KEYS = ['PATH', 'Path', 'PATHEXT', 'SystemRoot', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'LANG', 'LC_ALL']
+
 export function postgresEnv(databaseUrl, baseEnv = process.env) {
   const url = new URL(databaseUrl)
   const database = decodeURIComponent(url.pathname.replace(/^\//, ''))
-  const env = { ...baseEnv, PGDATABASE: database }
+  const env = { PGDATABASE: database }
 
-  if (url.hostname) env.PGHOST = decodeURIComponent(url.hostname)
+  for (const key of SAFE_CHILD_ENV_KEYS) {
+    if (baseEnv?.[key] !== undefined) env[key] = baseEnv[key]
+  }
+
+  const host = url.hostname ? decodeURIComponent(url.hostname) : ''
+  if (host) env.PGHOST = host
   if (url.port) env.PGPORT = url.port
   if (url.username) env.PGUSER = decodeURIComponent(url.username)
   if (url.password) env.PGPASSWORD = decodeURIComponent(url.password)
 
   const sslmode = url.searchParams.get('sslmode')
-  if (sslmode) env.PGSSLMODE = sslmode
+  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1'
+  if (sslmode) {
+    env.PGSSLMODE = sslmode
+  } else if (host && !isLoopback) {
+    env.PGSSLMODE = 'verify-full'
+  }
+
+  const sslrootcert = url.searchParams.get('sslrootcert')
+  if (sslrootcert) env.PGSSLROOTCERT = sslrootcert
+  const sslcert = url.searchParams.get('sslcert')
+  if (sslcert) env.PGSSLCERT = sslcert
+  const sslkey = url.searchParams.get('sslkey')
+  if (sslkey) env.PGSSLKEY = sslkey
+  const sslcrl = url.searchParams.get('sslcrl')
+  if (sslcrl) env.PGSSLCRL = sslcrl
+  const channelBinding = url.searchParams.get('channel_binding')
+  if (channelBinding) env.PGCHANNELBINDING = channelBinding
 
   return env
 }

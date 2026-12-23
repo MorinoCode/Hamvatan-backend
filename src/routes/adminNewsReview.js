@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
-import { query } from '../db/pool.js'
+import { query, withTransaction } from '../db/pool.js'
 import { recordAudit } from '../lib/audit.js'
 import { requireStepUp } from '../lib/authGuard.js'
 import { HttpError } from '../lib/httpError.js'
@@ -203,46 +203,54 @@ export async function newsReviewRoutes(app, { loadNews, loadNewsRow, assertNewsP
     return reply.code(201).send({ client: toIngestClient(created[0]), key })
   })
 
-  app.patch('/ingest-clients/:id', async (request) => {
+  app.patch('/ingest-clients/:id', { preHandler: requireStepUp() }, async (request) => {
     const id = parseId(request.params.id)
     const patch = parseBody(clientPatchSchema, request.body ?? {})
 
-    const { rows: currentRows } = await query('SELECT * FROM news_ingest_clients WHERE id = $1', [id])
-    const current = currentRows[0]
-    if (!current) throw new HttpError(404, 'این ابزار پیدا نشد', { code: 'not_found' })
+    const updated = await withTransaction(async (client) => {
+      const { rows: currentRows } = await client.query(
+        'SELECT * FROM news_ingest_clients WHERE id = $1 FOR UPDATE',
+        [id],
+      )
+      const current = currentRows[0]
+      if (!current) throw new HttpError(404, 'این ابزار پیدا نشد', { code: 'not_found' })
 
-    // کلید باطل‌شده دوباره فعال نمی‌شود؛ کلید تازه بسازید تا کلید لورفته برنگردد.
-    if (patch.isActive === true && !current.is_active) {
-      throw unprocessable({ isActive: 'کلید باطل‌شده دوباره فعال نمی‌شود؛ یک کلید تازه بسازید' })
-    }
+      // کلید باطل‌شده دوباره فعال نمی‌شود؛ کلید تازه بسازید تا کلید لورفته برنگردد.
+      if (patch.isActive === true && !current.is_active) {
+        throw unprocessable({ isActive: 'کلید باطل‌شده دوباره فعال نمی‌شود؛ یک کلید تازه بسازید' })
+      }
 
-    const next = {
-      name: patch.name ?? current.name,
-      isActive: patch.isActive ?? current.is_active,
-      autoPublish: patch.autoPublish ?? current.auto_publish,
-    }
+      const next = {
+        name: patch.name ?? current.name,
+        isActive: patch.isActive ?? current.is_active,
+        autoPublish: patch.autoPublish ?? current.auto_publish,
+      }
 
-    await query(
-      `UPDATE news_ingest_clients
-          SET name = $2,
-              is_active = $3,
-              auto_publish = $4,
-              revoked_at = CASE WHEN $3 THEN revoked_at ELSE coalesce(revoked_at, now()) END,
-              updated_at = now()
-        WHERE id = $1`,
-      [id, next.name, next.isActive, next.autoPublish],
-    )
+      await client.query(
+        `UPDATE news_ingest_clients
+            SET name = $2,
+                is_active = $3,
+                auto_publish = $4,
+                revoked_at = CASE WHEN $3 THEN revoked_at ELSE coalesce(revoked_at, now()) END,
+                updated_at = now()
+          WHERE id = $1`,
+        [id, next.name, next.isActive, next.autoPublish],
+      )
 
-    await recordAudit({
-      request,
-      action: next.isActive ? 'ingest_client.update' : 'ingest_client.revoke',
-      entityType: 'ingest_client',
-      entityId: id,
-      before: { name: current.name, isActive: current.is_active, autoPublish: current.auto_publish },
-      after: next,
+      await recordAudit({
+        client,
+        request,
+        action: next.isActive ? 'ingest_client.update' : 'ingest_client.revoke',
+        entityType: 'ingest_client',
+        entityId: id,
+        before: { name: current.name, isActive: current.is_active, autoPublish: current.auto_publish },
+        after: next,
+      })
+
+      const { rows } = await client.query(`${CLIENT_SELECT} WHERE c.id = $1`, [id])
+      return toIngestClient(rows[0])
     })
 
-    const { rows } = await query(`${CLIENT_SELECT} WHERE c.id = $1`, [id])
-    return toIngestClient(rows[0])
+    return updated
   })
 }

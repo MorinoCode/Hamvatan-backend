@@ -147,6 +147,7 @@ test('reports and CSV export require a fresh step-up', async () => {
     body: { code: totpFor(secret, EMAIL).generate() },
   })
   assert.equal(enabled.status, 200, JSON.stringify(enabled.body))
+  cookie = cookieOf(enabled)
 
   const stepUp = await api('POST', '/api/auth/step-up', {
     body: { password: PASSWORD, code: totpFor(secret, EMAIL).generate() },
@@ -217,6 +218,9 @@ test('team patch refuses self-lockout and updates another account', async () => 
     },
   })
   assert.equal(other.statusCode, 201, other.body)
+  await query("UPDATE users SET email_verified_at = now() WHERE email = $1", [
+    `reports-peer-${runId}@example.test`,
+  ])
   const { rows: peer } = await query('SELECT id, version FROM users WHERE email = $1', [
     `reports-peer-${runId}@example.test`,
   ])

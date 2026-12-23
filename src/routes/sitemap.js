@@ -149,6 +149,8 @@ function isoOrNull(value) {
 }
 
 export async function sitemapRoutes(app) {
+  const inFlight = new Map()
+
   // نقشهٔ سایت با تغییر محتوا عوض می‌شود ولی لحظه‌ای نیست؛ ۱۰ دقیقه کش لبه
   // کافی است و از هجوم خزنده‌ها به دیتابیس جلوگیری می‌کند.
   app.addHook('onSend', async (_request, reply) => {
@@ -164,33 +166,39 @@ export async function sitemapRoutes(app) {
       throw new HttpError(404, 'نوع نقشهٔ سایت پشتیبانی نمی‌شود', { code: 'not_found' })
     }
 
-    const { rows } = await query(section.sql, [MAX_URLS_PER_SECTION + 1])
-    const truncated = rows.length > MAX_URLS_PER_SECTION
-    const page = truncated ? rows.slice(0, MAX_URLS_PER_SECTION) : rows
+    let pending = inFlight.get(kind)
+    if (!pending) {
+      pending = (async () => {
+        const { rows } = await query(section.sql, [MAX_URLS_PER_SECTION + 1])
+        const truncated = rows.length > MAX_URLS_PER_SECTION
+        const page = truncated ? rows.slice(0, MAX_URLS_PER_SECTION) : rows
 
-    return {
-      kind,
-      count: page.length,
-      truncated,
-      items: page
-        .filter((row) => typeof row.slug === 'string' && row.slug)
-        .map((row) => ({
-          slug: row.slug,
-          lastmod: isoOrNull(row.published_at),
-          // بقیهٔ بخش‌ها این فیلدها را ندارند؛ فقط خبر ممکن است دو نسخهٔ زبانی داشته باشد.
-          ...(kind === 'news'
-            ? { swedish: row.swedish === true, image: row.cover_image_url ?? null }
-            : {}),
-          // تصویر اصلی آگهی متفرقه و لوگوی کسب‌وکار برای افزونهٔ image sitemap.
-          ...(kind === 'classifieds' || kind === 'businesses'
-            ? { image: row.image_url ?? null }
-            : {}),
-          // نام نمایشی آرشیو: صفحهٔ `/news/category/<slug>` همان را در h1 و title
-          // می‌گذارد. دستهٔ بدون نام معتبر نیست و از نقشه هم بیرون می‌ماند.
-          ...(kind === 'news-categories'
-            ? { name: typeof row.name === 'string' && row.name.trim() ? row.name.trim() : null }
-            : {}),
-        })),
+        return {
+          kind,
+          count: page.length,
+          truncated,
+          items: page
+            .filter((row) => typeof row.slug === 'string' && row.slug)
+            .map((row) => ({
+              slug: row.slug,
+              lastmod: isoOrNull(row.published_at),
+              ...(kind === 'news'
+                ? { swedish: row.swedish === true, image: row.cover_image_url ?? null }
+                : {}),
+              ...(kind === 'classifieds' || kind === 'businesses'
+                ? { image: row.image_url ?? null }
+                : {}),
+              ...(kind === 'news-categories'
+                ? { name: typeof row.name === 'string' && row.name.trim() ? row.name.trim() : null }
+                : {}),
+            })),
+        }
+      })().finally(() => {
+        if (inFlight.get(kind) === pending) inFlight.delete(kind)
+      })
+      inFlight.set(kind, pending)
     }
+
+    return pending
   })
 }

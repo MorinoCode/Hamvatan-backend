@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { config } from '../config.js'
 import { HttpError } from '../lib/httpError.js'
 import { parseBody, SLUG_PATTERN } from '../lib/queryParams.js'
+import { isAllowedWebPushEndpoint } from '../lib/pushTransport.js'
 import { sanitizePlainText } from '../lib/sanitize.js'
 import {
   deactivatePushSubscription,
@@ -14,8 +15,9 @@ const webSubscriptionSchema = z
     endpoint: z
       .string()
       .trim()
+      .max(2048, 'نشانی اشتراک بیش از حد طولانی است')
       .url('نشانی اشتراک مرورگر معتبر نیست')
-      .refine((url) => url.startsWith('https://'), 'نشانی اشتراک باید HTTPS باشد'),
+      .refine((url) => isAllowedWebPushEndpoint(url), 'نشانی سرویس پوش معتبر نیست'),
     keys: z.object({
       p256dh: z.string().trim().min(16).max(512),
       auth: z.string().trim().min(8).max(256),
@@ -93,16 +95,12 @@ const updatePrefsSchema = z
 
 const unsubscribeSchema = z
   .object({
-    subscriptionId: z.string().regex(/^\d+$/).optional(),
-    manageSecret: z.string().trim().min(16).max(128).optional(),
+    subscriptionId: z.string().regex(/^\d+$/, 'شناسهٔ اشتراک نامعتبر است'),
+    manageSecret: z.string().trim().min(16).max(128),
     platform: z.enum(['web', 'android', 'ios']).optional(),
     deviceToken: z.string().trim().min(16).max(2048).optional(),
   })
   .strict()
-  .refine(
-    (data) => Boolean((data.subscriptionId && data.manageSecret) || (data.platform && data.deviceToken)),
-    { message: 'شناسهٔ اشتراک + کلید مدیریت یا پلتفرم + توکن لازم است' },
-  )
 
 /**
  * مسیرهای عمومی پوش نوتیفیکیشن برای وب‌اپ و اپ موبایل Capacitor.
@@ -126,6 +124,13 @@ export async function pushRoutes(app) {
     async (request, reply) => {
       reply.header('Cache-Control', 'no-store')
       const body = parseBody(subscribeSchema, request.body)
+      const webEnabled = Boolean(config.push.vapidPublicKey && config.push.vapidPrivateKey)
+      const mobileEnabled = Boolean(config.push.firebaseServiceAccountJson)
+      if (webEnabled || mobileEnabled) {
+        if ((body.platform === 'web' && !webEnabled) || (body.platform !== 'web' && !mobileEnabled)) {
+          throw new HttpError(422, 'این پلتفرم پوش در حال حاضر فعال نیست', { code: 'platform_disabled' })
+        }
+      }
       const result = await upsertPushSubscription({
         platform: body.platform,
         deviceToken: body.deviceToken,

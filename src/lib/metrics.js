@@ -1,5 +1,9 @@
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { config } from '../config.js'
+import { normalizeAddressForRateLimit } from './rateLimitKey.js'
+
+const IP_HASH_SECRET = process.env.METRICS_IP_SECRET?.trim() || randomBytes(32).toString('hex')
+const MAX_SECURITY_IPS_PER_MINUTE = 500
 
 // متریک سبک در حافظه‌ی پروسه، بدون وابستگی تازه:
 //   - شمارش درخواست‌ها به تفکیک مسیر/متد/کد وضعیت (routeOptions.url، نه URL خام؛
@@ -72,7 +76,8 @@ export function recordRateLimited({ route }) {
 }
 
 export function hashClientIp(ip) {
-  return createHash('sha256').update(String(ip ?? 'unknown')).digest('hex').slice(0, 24)
+  const normalized = normalizeAddressForRateLimit(ip)
+  return createHmac('sha256', IP_HASH_SECRET).update(normalized).digest('hex').slice(0, 24)
 }
 
 /** یک پاسخ ۴۰۱/۴۰۳/۴۲۹ برای هشدار «کاوش امنیتی» می‌شمارد. */
@@ -83,7 +88,9 @@ export function recordSecurityEvent({ ipHash, statusCode }) {
     bucket = new Map()
     securityMinutes.set(minute, bucket)
   }
-  bucket.set(ipHash, (bucket.get(ipHash) ?? 0) + 1)
+  if (bucket.has(ipHash) || bucket.size < MAX_SECURITY_IPS_PER_MINUTE) {
+    bucket.set(ipHash, (bucket.get(ipHash) ?? 0) + 1)
+  }
 
   const status = String(statusCode)
   securityTotals.set(status, (securityTotals.get(status) ?? 0) + 1)

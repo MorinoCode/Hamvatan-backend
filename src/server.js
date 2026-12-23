@@ -19,6 +19,14 @@ const shutdown = createShutdown({ app, scheduler, closePool, log: app.log })
 
 process.on('SIGINT', () => shutdown('SIGINT'))
 process.on('SIGTERM', () => shutdown('SIGTERM'))
+process.on('unhandledRejection', (reason) => {
+  app.log.error({ err: reason }, 'Unhandled rejection')
+  shutdown('unhandledRejection')
+})
+process.on('uncaughtException', (error) => {
+  app.log.error({ err: error }, 'Uncaught exception')
+  shutdown('uncaughtException')
+})
 
 try {
   await app.listen({ port: config.port, host: config.host })

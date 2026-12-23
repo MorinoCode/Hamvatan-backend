@@ -154,6 +154,9 @@ before(async () => {
   const moderator = await query('SELECT id FROM users WHERE email = $1', [MODERATOR_EMAIL])
   adminId = String(admin.rows[0].id)
   moderatorId = String(moderator.rows[0].id)
+  await query("UPDATE users SET email_verified_at = COALESCE(email_verified_at, now()) WHERE email = ANY($1)", [
+    [ADMIN_EMAIL, MODERATOR_EMAIL],
+  ])
   const category = await query(
     'SELECT id FROM business_categories WHERE is_active ORDER BY sort_order, id LIMIT 1',
   )
@@ -254,12 +257,23 @@ test('campaign lifecycle: create, list filters, patch, extend, duplicate, report
   assert.equal(extend.status, 200, JSON.stringify(extend.body))
   assert.ok(new Date(extend.body.endsAt) > new Date(patched.body.endsAt))
 
+  await query(
+    `UPDATE user_sessions SET step_up_until = now() + interval '5 minutes' WHERE user_id = $1`,
+    [adminId],
+  )
   const reportLink = await api('POST', `/admin/campaigns/${campaign.id}/report-link`, {
     body: { days: 7 },
   })
   assert.equal(reportLink.status, 201)
   assert.match(reportLink.body.path, /^\/api\/ad-reports\//)
   assert.equal(reportLink.body.days, 7)
+
+  // لغو لینک گزارش با ID و بررسی ۴۰۴ پس از ابطال.
+  const revokeLink = await api('DELETE', `/admin/campaigns/report-links/${reportLink.body.id}`)
+  assert.equal(revokeLink.status, 200, JSON.stringify(revokeLink.body))
+  const revokedGet = await api('GET', reportLink.body.path, { cookie: null })
+  assert.equal(revokedGet.status, 404)
+  await query(`UPDATE user_sessions SET step_up_until = NULL WHERE user_id = $1`, [adminId])
 
   const duplicate = await api('POST', `/admin/campaigns/${campaign.id}/duplicate`, {
     body: { name: `${NAME} duplicated` },

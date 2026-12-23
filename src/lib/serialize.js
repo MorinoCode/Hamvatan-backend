@@ -483,6 +483,7 @@ export function toAdminListing(row) {
     duplicate: Boolean(row.duplicate_of),
     reviewNote: row.review_note ?? '',
     rejectionReason: row.rejection_reason ?? '',
+    version: Number(row.version ?? 1),
     reviewedAt: toIso(row.reviewed_at),
     publishedAt: toIso(row.published_at),
     expiresAt: toIso(row.expires_at),

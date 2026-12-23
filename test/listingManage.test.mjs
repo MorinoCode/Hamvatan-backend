@@ -338,7 +338,7 @@ test('rotate issues a dashed UUID token, invalidates the old one and also works 
     assert.equal((await api('GET', `/api/${collection}/status/${oldToken}`)).statusCode, 404)
     assert.equal((await api('POST', `/api/${collection}/status/${oldToken}/rotate`)).statusCode, 404)
 
-    // توکن منقضی: GET ۴۱۰، ولی rotate باید لینک تازه بدهد.
+    // توکن منقضی: GET ۴۱۰، و rotate هم باید ۴۱۰ برگرداند (چرخش بدون احراز مجدد با لینک منقضی مجاز نیست).
     const table = kind === 'job' ? 'job_ads' : 'classified_ads'
     await query(
       `UPDATE ${table} SET manage_token_expires_at = now() - interval '1 minute' WHERE public_token = $1`,
@@ -349,9 +349,9 @@ test('rotate issues a dashed UUID token, invalidates the old one and also works 
     assert.equal(expired.json().code, 'manage_token_expired')
     assert.equal((await api('POST', `/api/${collection}/status/${newToken}/renew`)).statusCode, 410)
 
-    const again = await api('POST', `/api/${collection}/status/${newToken}/rotate`)
-    assert.equal(again.statusCode, 200, again.body)
-    assert.equal((await api('GET', `/api/${collection}/status/${again.json().token}`)).statusCode, 200)
+    const blocked = await api('POST', `/api/${collection}/status/${newToken}/rotate`)
+    assert.equal(blocked.statusCode, 410, blocked.body)
+    assert.equal(blocked.json().code, 'manage_token_expired')
   }
 })
 

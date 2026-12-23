@@ -6,7 +6,7 @@ import { sanitizePlainText } from './sanitize.js'
 // هر مقدار نامعتبر ۴۲۲ با خطای همان پارامتر برمی‌گرداند تا کلاینت بتواند
 // خطا را کنار فیلد مربوطه نشان دهد.
 
-export const SLUG_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/
+export const SLUG_PATTERN = /^(?=.{1,64}$)[a-z0-9]+(-[a-z0-9]+)*$/
 /** فقط رشته‌ی غیرخالی را قبول می‌کند؛ `?category=` مثل «پارامتر نیامده» رفتار می‌شود. */
 export function pickString(value) {
   if (typeof value !== 'string') return undefined

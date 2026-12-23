@@ -139,6 +139,8 @@ before(async () => {
     body: { code: totpFor(secret, EMAIL).generate() },
   })
   assert.equal(enabled.status, 200, JSON.stringify(enabled.body))
+  const rawSetCookie = enabled.headers['set-cookie']
+  if (rawSetCookie) cookie = (Array.isArray(rawSetCookie) ? rawSetCookie[0] : rawSetCookie).split(';')[0]
   const stepUp = await api('POST', '/api/auth/step-up', {
     body: { password: PASSWORD, code: totpFor(secret, EMAIL).generate() },
   })

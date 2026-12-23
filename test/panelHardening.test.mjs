@@ -59,7 +59,8 @@ before(async () => {
   const member = await signup(memberEmail, '198.51.100.80')
   assert.equal(member.statusCode, 201, member.body)
 
-  await query("UPDATE users SET role = 'admin' WHERE email = $1", [adminEmail])
+  await query("UPDATE users SET role = 'admin', email_verified_at = COALESCE(email_verified_at, now()) WHERE email = $1", [adminEmail])
+  await query("UPDATE users SET email_verified_at = COALESCE(email_verified_at, now()) WHERE email = $1", [memberEmail])
   const { rows } = await query('SELECT id FROM users WHERE email = $1', [memberEmail])
   memberId = String(rows[0].id)
 })
@@ -90,6 +91,7 @@ test('مدیر بدون 2FA به مسیرهای پنل دسترسی ندارد �
 
   const enabled = await call('POST', '/api/auth/2fa/enable', { payload: { code: currentCode() } })
   assert.equal(enabled.statusCode, 200, enabled.body)
+  adminCookie = enabled.cookies.find((item) => item.name === 'tillsamans_sid')?.value ?? adminCookie
 
   // همان نشست، بدون خروج دوباره، حالا پنل باز می‌شود.
   const allowed = await call('GET', '/api/admin/team')

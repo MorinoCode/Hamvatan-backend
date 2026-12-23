@@ -64,9 +64,12 @@ test('backup helpers hash, name, encrypt, retain and build postgres env', () => 
   assert.deepEqual(selectExpiredBackups(entries, { retentionDays: 0, minKeep: 2, now: 6 }), ['b', 'a'])
   assert.throws(() => selectExpiredBackups(entries, { retentionDays: -1 }), /retentionDays/)
 
-  const env = postgresEnv('postgres://us%40er:p%40ss@db.example.test:55432/my%20db?sslmode=require', { KEEP: '1' })
+  const env = postgresEnv('postgres://us%40er:p%40ss@db.example.test:55432/my%20db?sslmode=require', {
+    PATH: '/usr/bin',
+    SECRET_KEY: 'must-not-leak',
+  })
   assert.deepEqual(env, {
-    KEEP: '1',
+    PATH: '/usr/bin',
     PGDATABASE: 'my db',
     PGHOST: 'db.example.test',
     PGPORT: '55432',

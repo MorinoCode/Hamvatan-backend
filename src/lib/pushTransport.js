@@ -1,7 +1,10 @@
+import https from 'node:https'
+import { isIP } from 'node:net'
 import * as webpush from 'web-push'
 import { cert, getApps, initializeApp } from 'firebase-admin/app'
 import { getMessaging } from 'firebase-admin/messaging'
 import { config } from '../config.js'
+import { isPublicAddress } from './ingestImage.js'
 
 const PERMANENT_FCM_CODES = new Set([
   'messaging/registration-token-not-registered',
@@ -48,10 +51,126 @@ function createFcmClient(serviceAccountJson) {
   return getMessaging(app)
 }
 
+const TRUSTED_WEB_PUSH_SUFFIXES = [
+  'fcm.googleapis.com',
+  '.push.apple.com',
+  'updates.push.services.mozilla.com',
+  '.notify.windows.com',
+  '.push.samsungosp.com',
+]
+
+export function isAllowedWebPushEndpoint(rawUrl, { isProduction = config.isProduction } = {}) {
+  let url
+  try {
+    url = new URL(String(rawUrl ?? ''))
+  } catch {
+    return false
+  }
+  if (url.protocol !== 'https:' || url.username || url.password) return false
+  if (url.port && url.port !== '443') return false
+
+  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+    return false
+  }
+  if (isIP(host)) return isProduction ? false : false
+
+  if (isProduction) {
+    return TRUSTED_WEB_PUSH_SUFFIXES.some((suffix) =>
+      suffix.startsWith('.') ? host.endsWith(suffix) : host === suffix,
+    )
+  }
+  return true
+}
+
+function sendBoundedHttpsRequest({ endpoint, headers, method, body }, { timeoutMs = 5000, maxResponseBytes = 16_384 } = {}) {
+  return new Promise((resolve, reject) => {
+    const target = new URL(endpoint)
+    let settled = false
+    let req
+    const fail = (err) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      reject(err)
+    }
+    const timer = setTimeout(() => {
+      const err = new Error('web_push_timeout')
+      req?.destroy(err)
+      fail(err)
+    }, timeoutMs)
+
+    req = https.request(
+      {
+        hostname: target.hostname.replace(/^\[|\]$/g, ''),
+        port: target.port || 443,
+        path: `${target.pathname}${target.search}`,
+        method,
+        headers,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks = []
+        let size = 0
+        res.on('data', (chunk) => {
+          size += chunk.length
+          if (size > maxResponseBytes) {
+            res.destroy()
+            fail(new Error('web_push_response_too_large'))
+            return
+          }
+          chunks.push(chunk)
+        })
+        res.on('end', () => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            resolve()
+            return
+          }
+          const err = new Error(`Received unexpected response code ${res.statusCode}`)
+          err.statusCode = res.statusCode
+          reject(err)
+        })
+        res.on('error', fail)
+      },
+    )
+    req.on('timeout', () => req.destroy(new Error('web_push_timeout')))
+    req.on('error', fail)
+    if (body) req.write(body)
+    req.end()
+  })
+}
+
+async function sendWebPushBounded(webPushClient, subscription, payload) {
+  if (!isAllowedWebPushEndpoint(subscription?.endpoint)) {
+    const err = new Error('invalid_push_endpoint')
+    err.statusCode = 410
+    throw err
+  }
+  if (typeof webPushClient?.generateRequestDetails === 'function') {
+    const details = webPushClient.generateRequestDetails(subscription, payload, { TTL: 86_400 })
+    await sendBoundedHttpsRequest(details, { timeoutMs: 5000, maxResponseBytes: 16_384 })
+    return
+  }
+  let timeoutId
+  try {
+    await Promise.race([
+      webPushClient.sendNotification(subscription, payload, { TTL: 86_400, timeout: 5000 }),
+      new Promise((_, reject) => {
+        timeoutId = setTimeout(() => reject(new Error('web_push_timeout')), 10_000)
+      }),
+    ])
+  } finally {
+    clearTimeout(timeoutId)
+  }
+}
+
 function toAbsoluteImageUrl(imageUrl) {
   if (!imageUrl || typeof imageUrl !== 'string') return undefined
-  if (/^https?:\/\//i.test(imageUrl)) return imageUrl
-  if (imageUrl.startsWith('/')) return `${config.appOrigin}${imageUrl}`
+  if (/^https:\/\//i.test(imageUrl)) return imageUrl
+  if (/^\/(?!\/)/.test(imageUrl)) return `${config.appOrigin}${imageUrl}`
   return undefined
 }
 
@@ -123,7 +242,7 @@ export function createPushTransport(
       })
 
       const results = await Promise.allSettled(
-        webDeliveries.map((d) => webPushClient.sendNotification(d.webSubscription, payload, { TTL: 86_400 })),
+        webDeliveries.map((d) => sendWebPushBounded(webPushClient, d.webSubscription, payload)),
       )
       results.forEach((result, index) => {
         const sub = webDeliveries[index]
@@ -201,6 +320,13 @@ export function createPushTransport(
     mode,
     webEnabled,
     mobileEnabled,
+    enabledPlatforms() {
+      if (mode === 'dry-run') return ['web', 'android', 'ios']
+      return [
+        ...(webEnabled ? ['web'] : []),
+        ...(mobileEnabled ? ['android', 'ios'] : []),
+      ]
+    },
     sendBatch,
   }
 }

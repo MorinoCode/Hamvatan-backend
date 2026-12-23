@@ -69,7 +69,17 @@ async function prepareDumpFromBackup(sourcePath) {
     throw new Error('برای بازیابی از فایل، manifest یا فایل .sha256 لازم است تا سلامت پشتیبان ثابت شود')
   }
 
-  if (!sourcePath.endsWith('.enc')) return stored
+  const requireEncrypted =
+    (config.isProduction && process.env.BACKUP_ALLOW_PLAINTEXT !== '1') ||
+    Boolean(process.env.BACKUP_ENCRYPTION_KEY_FILE) ||
+    Boolean(manifest?.encrypted)
+
+  if (!sourcePath.endsWith('.enc')) {
+    if (requireEncrypted) {
+      throw new Error('پشتیبان رمزنشده در این محیط یا طبق manifest قابل بازیابی نیست')
+    }
+    return stored
+  }
 
   const keyFile = process.env.BACKUP_ENCRYPTION_KEY_FILE
   if (!keyFile) {

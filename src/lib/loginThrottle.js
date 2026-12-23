@@ -75,9 +75,22 @@ export async function registerLoginFailure({
   now = new Date(),
 }) {
   const key = loginThrottleKey(email)
+  const threshold = Math.max(1, Math.trunc(maxFailedLogins))
+  const safeBase = Math.max(1, Math.trunc(baseMinutes))
+  const safeMax = Math.max(1, Math.trunc(maxMinutes))
+
   const { rows } = await runQuery(
     `INSERT INTO login_throttles (email_hash, failures, locked_until, first_failure_at, updated_at)
-     VALUES ($1, 1, NULL, now(), now())
+     VALUES (
+       $1,
+       1,
+       CASE
+         WHEN 1 < $3 THEN NULL
+         ELSE now() + make_interval(mins => LEAST($5::int, $4::int))
+       END,
+       now(),
+       now()
+     )
      ON CONFLICT (email_hash) DO UPDATE
         SET failures = CASE
               WHEN login_throttles.updated_at < now() - ($2)::interval THEN 1
@@ -87,26 +100,37 @@ export async function registerLoginFailure({
               WHEN login_throttles.updated_at < now() - ($2)::interval THEN now()
               ELSE login_throttles.first_failure_at
             END,
+            locked_until = CASE
+              WHEN (CASE
+                      WHEN login_throttles.updated_at < now() - ($2)::interval THEN 1
+                      ELSE login_throttles.failures + 1
+                    END) < $3 THEN NULL
+              ELSE GREATEST(
+                COALESCE(login_throttles.locked_until, now()),
+                now() + make_interval(
+                  mins => LEAST(
+                    $5::int,
+                    ($4::int * power(
+                      2,
+                      GREATEST(
+                        0,
+                        ((CASE
+                            WHEN login_throttles.updated_at < now() - ($2)::interval THEN 1
+                            ELSE login_throttles.failures + 1
+                          END) - $3) / $3
+                      )
+                    ))::int
+                  )
+                )
+              )
+            END,
             updated_at = now()
-     RETURNING failures`,
-    [key, QUIET_RESET_INTERVAL],
+     RETURNING failures, locked_until`,
+    [key, QUIET_RESET_INTERVAL, threshold, safeBase, safeMax],
   )
 
   const failures = Number(rows[0]?.failures ?? 1)
-  const minutes = lockMinutesFor({ failures, maxFailedLogins, baseMinutes, maxMinutes })
-
-  let lockedUntil = null
-  if (minutes > 0) {
-    const { rows: locked } = await runQuery(
-      `UPDATE login_throttles
-          SET locked_until = GREATEST(COALESCE(locked_until, now()), now()) + make_interval(mins => $2::int),
-              updated_at = now()
-        WHERE email_hash = $1
-        RETURNING locked_until`,
-      [key, minutes],
-    )
-    lockedUntil = locked[0]?.locked_until ?? null
-  }
+  const lockedUntil = rows[0]?.locked_until ?? null
 
   return { failures, lockedUntil, retryAfterSeconds: retryAfterSeconds(lockedUntil, now.getTime()) }
 }

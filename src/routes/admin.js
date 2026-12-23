@@ -385,6 +385,7 @@ const adRequestRejectSchema = z.object({
   // optionalText این مقدار را رد می‌کرد و «رد» با یادداشت خالی ۴۲۲ می‌گرفت.
   note: optionalNullableText(500),
   reason: z.enum(['incomplete', 'incompatible', 'prohibited', 'duplicate', 'other']).optional(),
+  version: versionField.optional(),
 })
 
 const adRequestContentSchema = z
@@ -437,6 +438,7 @@ const approveSchema = z.object({
   startsAt: isoDate.optional(),
   durationDays: z.coerce.number().int().min(1).max(365).default(30),
   replaceCreativeId: optionalId,
+  version: versionField.optional(),
   // مبلغ توافق‌شده با آگهی‌دهنده؛ اگر نیامده باشد مقدار قبلی حفظ می‌شود.
   agreedAmount: z
     .union([z.number(), z.string(), z.null()])
@@ -507,11 +509,13 @@ const listingQuerySchema = z.object({
 
 const listingApproveSchema = z.object({
   durationDays: z.coerce.number().int().min(1).max(90).default(30),
+  version: versionField.optional(),
 })
 
 const listingRejectSchema = z.object({
   note: optionalText(500),
   reason: z.enum(['incomplete', 'incompatible', 'prohibited', 'duplicate', 'other']).optional(),
+  version: versionField.optional(),
 })
 
 // صف گزارش تخلف محتوای عمومی (خبر/آگهی).
@@ -742,6 +746,11 @@ async function approveRequest({ id, options, request }) {
     const { rows } = await client.query('SELECT * FROM ad_requests WHERE id = $1 FOR UPDATE', [id])
     const adRequest = rows[0]
     if (!adRequest) throw new HttpError(404, 'این درخواست پیدا نشد', { code: 'not_found' })
+    if (options.version !== undefined && Number(options.version) !== Number(adRequest.version)) {
+      throw new HttpError(409, 'این درخواست هم‌زمان تغییر کرده است؛ صفحه را تازه کنید', {
+        code: 'stale_version',
+      })
+    }
     if (!['pending', 'needs_info'].includes(adRequest.status)) {
       throw new HttpError(409, 'این درخواست قبلاً بررسی شده است', { code: 'already_reviewed' })
     }
@@ -904,12 +913,17 @@ async function approveRequest({ id, options, request }) {
   return { ...(await loadAdRequest(id)), ...result }
 }
 
-async function rejectRequest({ id, note, reason, request }) {
+async function rejectRequest({ id, note, reason, version, request }) {
   let before
   await withTransaction(async (client) => {
     const { rows } = await client.query('SELECT * FROM ad_requests WHERE id = $1 FOR UPDATE', [id])
     before = rows[0]
     if (!before) throw new HttpError(404, 'این درخواست پیدا نشد', { code: 'not_found' })
+    if (version !== undefined && Number(version) !== Number(before.version)) {
+      throw new HttpError(409, 'این درخواست هم‌زمان تغییر کرده است؛ صفحه را تازه کنید', {
+        code: 'stale_version',
+      })
+    }
     if (!['pending', 'needs_info'].includes(before.status)) {
       throw new HttpError(409, 'این درخواست قبلاً بررسی شده است', { code: 'already_reviewed' })
     }
@@ -941,12 +955,17 @@ async function rejectRequest({ id, note, reason, request }) {
   return loadAdRequest(id)
 }
 
-async function needsInfoRequest({ id, note, request }) {
+async function needsInfoRequest({ id, note, version, request }) {
   let before
   await withTransaction(async (client) => {
     const { rows } = await client.query('SELECT * FROM ad_requests WHERE id = $1 FOR UPDATE', [id])
     before = rows[0]
     if (!before) throw new HttpError(404, 'این درخواست پیدا نشد', { code: 'not_found' })
+    if (version !== undefined && Number(version) !== Number(before.version)) {
+      throw new HttpError(409, 'این درخواست هم‌زمان تغییر کرده است؛ صفحه را تازه کنید', {
+        code: 'stale_version',
+      })
+    }
     if (!['pending', 'needs_info'].includes(before.status)) {
       throw new HttpError(409, 'این درخواست قبلاً بررسی شده است', { code: 'already_reviewed' })
     }
@@ -989,7 +1008,7 @@ const LISTING_SOURCES = {
 // یک شکل خروجی برای هر دو نوع آگهی؛ ستون‌های بی‌ربط NULL می‌مانند.
 const LISTING_SELECT = `
   SELECT 'classified' AS kind, a.id, a.title, a.description, a.status, a.created_at,
-         a.contact_name, a.contact_email, a.contact_phone,
+         a.version, a.contact_name, a.contact_email, a.contact_phone,
          a.price_amount, a.price_type::text,
          a.duplicate_of, a.review_note, a.rejection_reason, a.reviewed_at,
          a.published_at, a.expires_at,
@@ -1003,7 +1022,7 @@ const LISTING_SELECT = `
     LEFT JOIN locations l ON l.id = a.location_id
   UNION ALL
   SELECT 'job', j.id, j.title, j.description, j.status, j.created_at,
-         NULL::text, j.contact_email, j.contact_phone,
+         j.version, NULL::text, j.contact_email, j.contact_phone,
          NULL::numeric, NULL::text,
          j.duplicate_of, j.review_note, j.rejection_reason, j.reviewed_at,
          j.published_at, j.expires_at,
@@ -1034,7 +1053,7 @@ async function loadListing(kind, id) {
   return toAdminListing(rows[0])
 }
 
-async function approveListing({ kind, id, durationDays, request }) {
+async function approveListing({ kind, id, durationDays, version, request }) {
   const { table } = LISTING_SOURCES[kind]
   const reviewedBy = request.authUser.id
 
@@ -1042,6 +1061,11 @@ async function approveListing({ kind, id, durationDays, request }) {
     const { rows } = await client.query(`SELECT * FROM ${table} WHERE id = $1 FOR UPDATE`, [id])
     const before = rows[0]
     if (!before) throw new HttpError(404, 'این آگهی پیدا نشد', { code: 'not_found' })
+    if (version !== undefined && Number(version) !== Number(before.version)) {
+      throw new HttpError(409, 'این آگهی هم‌زمان تغییر کرده است؛ صفحه را تازه کنید', {
+        code: 'stale_version',
+      })
+    }
     if (before.status !== 'pending_review') {
       throw new HttpError(409, 'این آگهی قبلاً بررسی شده است', { code: 'already_reviewed' })
     }
@@ -1050,7 +1074,8 @@ async function approveListing({ kind, id, durationDays, request }) {
       `UPDATE ${table}
           SET status = 'active', published_at = now(),
               expires_at = now() + ($2::int * interval '1 day'),
-              reviewed_at = now(), reviewed_by = $3, updated_at = now()
+              reviewed_at = now(), reviewed_by = $3,
+              version = version + 1, updated_at = now()
         WHERE id = $1`,
       [id, durationDays, reviewedBy],
     )
@@ -1091,13 +1116,18 @@ async function approveListing({ kind, id, durationDays, request }) {
   return approvedListing
 }
 
-async function rejectListing({ kind, id, note, reason, request }) {
+async function rejectListing({ kind, id, note, reason, version, request }) {
   const { table } = LISTING_SOURCES[kind]
 
   await withTransaction(async (client) => {
     const { rows } = await client.query(`SELECT * FROM ${table} WHERE id = $1 FOR UPDATE`, [id])
     const before = rows[0]
     if (!before) throw new HttpError(404, 'این آگهی پیدا نشد', { code: 'not_found' })
+    if (version !== undefined && Number(version) !== Number(before.version)) {
+      throw new HttpError(409, 'این آگهی هم‌زمان تغییر کرده است؛ صفحه را تازه کنید', {
+        code: 'stale_version',
+      })
+    }
     if (before.status !== 'pending_review') {
       throw new HttpError(409, 'این آگهی قبلاً بررسی شده است', { code: 'already_reviewed' })
     }
@@ -1105,7 +1135,8 @@ async function rejectListing({ kind, id, note, reason, request }) {
     await client.query(
       `UPDATE ${table}
           SET status = 'rejected', review_note = $2, rejection_reason = $3,
-              reviewed_at = now(), reviewed_by = $4, updated_at = now()
+              reviewed_at = now(), reviewed_by = $4,
+              version = version + 1, updated_at = now()
         WHERE id = $1`,
       [id, note, reason, request.authUser.id],
     )
@@ -1136,20 +1167,7 @@ async function rejectListing({ kind, id, note, reason, request }) {
     }
   })
 
-  const approvedListing = await loadListing(kind, id)
-  await enqueuePushEvent({ query }, {
-    entityType: kind,
-    entityId: id,
-    triggerKind: 'approve',
-    channel: kind,
-    categorySlug: approvedListing.categorySlug,
-    citySlug: approvedListing.citySlug ?? null,
-    pushScope: 'category',
-    title: kind === 'job' ? `آگهی کاری تازه: ${approvedListing.title}` : `آگهی متفرقه تازه: ${approvedListing.title}`,
-    body: approvedListing.summary ?? approvedListing.description ?? approvedListing.title,
-    targetUrl: kind === 'job' ? `/jobs/${approvedListing.slug}` : `/classifieds/${approvedListing.slug}`,
-  })
-  return approvedListing
+  return loadListing(kind, id)
 }
 
 // --- کمک‌تابع‌های دایرکتوری کسب‌وکار --------------------------------------
@@ -1754,7 +1772,12 @@ export async function adminRoutes(app) {
   // صف بازبینی خبرهای خودکار و کلیدهای ابزار دریافت خبر (فقط admin).
   await newsReviewRoutes(app, { loadNews, loadNewsRow, assertNewsPublishable, assertNewsImageAlt })
 
-  app.get('/stats', async () => {
+  app.get('/stats', async (request) => {
+    const role = request.authUser?.role ?? 'member'
+    const isAdmin = role === 'admin'
+    const isModerator = role === 'moderator'
+    const isFinance = role === 'finance'
+
     const { rows } = await query(
       `SELECT
          (SELECT count(*) FROM news_articles WHERE status = 'published')::int AS news,
@@ -1797,36 +1820,32 @@ export async function adminRoutes(app) {
               ORDER BY p.id`,
     )
 
-    const impressions = Number(row.impressions_30d)
-    const clicks = Number(row.clicks_30d)
+    const impressions = isAdmin || isFinance ? Number(row.impressions_30d) : 0
+    const clicks = isAdmin || isFinance ? Number(row.clicks_30d) : 0
 
     return {
       counts: {
-        news: Number(row.news),
-        // پوشش ترجمهٔ سوئدی: مخرج همان «خبر منتشرشده» است تا نسبت معنادار بماند.
-        newsSwedish: Number(row.news_swedish),
-        jobs: Number(row.jobs),
-        classifieds: Number(row.classifieds),
-        liveAds: Number(row.live_ads),
-        advertisers: Number(row.advertisers),
-        activeCampaigns: Number(row.active_campaigns),
+        news: isAdmin ? Number(row.news) : 0,
+        newsSwedish: isAdmin ? Number(row.news_swedish) : 0,
+        jobs: isAdmin || isModerator ? Number(row.jobs) : 0,
+        classifieds: isAdmin || isModerator ? Number(row.classifieds) : 0,
+        liveAds: isAdmin || isFinance ? Number(row.live_ads) : 0,
+        advertisers: isAdmin || isFinance ? Number(row.advertisers) : 0,
+        activeCampaigns: isAdmin || isFinance ? Number(row.active_campaigns) : 0,
       },
       events: {
         impressions30d: impressions,
         clicks30d: clicks,
-        // نرخ کلیک؛ با صفر نمایش، تقسیم بر صفر نمی‌کنیم.
         ctr: ctrPercent(impressions, clicks),
       },
-      // کارهای منتظر تصمیم؛ داشبورد و منوی کنار از همین شمارش‌ها نشان «نیاز به رسیدگی» می‌سازند.
       attention: {
-        adRequests: Number(row.open_ad_requests),
-        listings: Number(row.pending_listings),
-        contentReports: Number(row.open_reports),
-        // خبرهای ابزار خودکار که منتظر تأیید/رد هستند.
-        pendingNews: Number(row.pending_news),
-        failedEmails: Number(row.failed_emails),
+        adRequests: isAdmin || isModerator ? Number(row.open_ad_requests) : 0,
+        listings: isAdmin || isModerator ? Number(row.pending_listings) : 0,
+        contentReports: isAdmin || isModerator ? Number(row.open_reports) : 0,
+        pendingNews: isAdmin ? Number(row.pending_news) : 0,
+        failedEmails: isAdmin ? Number(row.failed_emails) : 0,
       },
-      placements: placementRows.map(toAdminPlacement),
+      placements: isAdmin || isFinance ? placementRows.map(toAdminPlacement) : [],
     }
   })
 
@@ -2816,37 +2835,64 @@ export async function adminRoutes(app) {
   })
 
   // لینک گزارش آگهی‌دهنده: توکن فقط یک بار برمی‌گردد؛ در دیتابیس هش آن می‌ماند.
-  app.post('/campaigns/:id/report-link', async (request, reply) => {
-    const id = parseId(request.params.id)
-    const days = z.coerce.number().int().min(1).max(366).default(30).parse(
-      request.body?.days ?? 30,
-    )
-    const { rows } = await query('SELECT id FROM ad_campaigns WHERE id = $1', [id])
-    if (!rows[0]) throw new HttpError(404, 'این کمپین پیدا نشد', { code: 'not_found' })
+  app.post(
+    '/campaigns/:id/report-link',
+    {
+      preHandler: requireStepUp(),
+      config: { rateLimit: { max: 20, timeWindow: '10 minutes' } },
+    },
+    async (request, reply) => {
+      const id = parseId(request.params.id)
+      const days = z.coerce.number().int().min(1).max(366).default(30).parse(
+        request.body?.days ?? 30,
+      )
+      const { rows } = await query('SELECT id FROM ad_campaigns WHERE id = $1', [id])
+      if (!rows[0]) throw new HttpError(404, 'این کمپین پیدا نشد', { code: 'not_found' })
 
-    const token = randomBytes(24).toString('hex')
-    const tokenHash = createHash('sha256').update(token).digest('hex')
-    const { rows: linkRows } = await query(
-      `INSERT INTO ad_report_links (token_hash, campaign_id, days, expires_at, created_by)
-       VALUES ($1, $2, $3, now() + interval '30 days', $4)
-       RETURNING expires_at`,
-      [tokenHash, id, days, request.authUser.id],
+      const token = randomBytes(24).toString('hex')
+      const tokenHash = createHash('sha256').update(token).digest('hex')
+      const { rows: linkRows } = await query(
+        `INSERT INTO ad_report_links (token_hash, campaign_id, days, expires_at, created_by)
+         VALUES ($1, $2, $3, now() + interval '30 days', $4)
+         RETURNING id, expires_at`,
+        [tokenHash, id, days, request.authUser.id],
+      )
+      await recordAudit({
+        request,
+        action: 'campaign.report_link',
+        entityType: 'campaign',
+        entityId: id,
+        after: { linkId: String(linkRows[0].id), days, expiresAt: linkRows[0].expires_at },
+      })
+
+      return reply.code(201).send({
+        id: String(linkRows[0].id),
+        token,
+        path: `/api/ad-reports/${token}`,
+        days,
+        expiresAt: linkRows[0].expires_at,
+      })
+    },
+  )
+
+  app.delete('/campaigns/report-links/:id', { preHandler: requireStepUp() }, async (request) => {
+    const id = parseId(request.params.id)
+    const { rows } = await query(
+      `UPDATE ad_report_links
+          SET revoked_at = COALESCE(revoked_at, now())
+        WHERE id = $1
+        RETURNING id, campaign_id, revoked_at`,
+      [id],
     )
-    // لینک عمومی داده تجاری را بیرون می‌برد؛ ساختنش ثبت می‌شود ولی توکن/هش هرگز.
+    if (!rows[0]) throw new HttpError(404, 'این لینک گزارش پیدا نشد', { code: 'not_found' })
     await recordAudit({
       request,
-      action: 'campaign.report_link',
+      action: 'campaign.report_link_revoke',
       entityType: 'campaign',
-      entityId: id,
-      after: { days, expiresAt: linkRows[0].expires_at },
+      entityId: String(rows[0].campaign_id),
+      after: { linkId: id, revokedAt: rows[0].revoked_at },
     })
-
-    return reply.code(201).send({
-      token,
-      path: `/api/ad-reports/${token}`,
-      days,
-      expiresAt: linkRows[0].expires_at,
-    })
+    return { ok: true, id, revokedAt: rows[0].revoked_at }
   })
 
   // --- درخواست‌های تبلیغات -------------------------------------------------
@@ -3111,14 +3157,14 @@ export async function adminRoutes(app) {
   app.post('/ad-requests/:id/reject', async (request) => {
     const id = parseId(request.params.id)
     const body = parseBody(adRequestRejectSchema, request.body ?? {})
-    return rejectRequest({ id, note: body.note, reason: body.reason, request })
+    return rejectRequest({ id, note: body.note, reason: body.reason, version: body.version, request })
   })
 
   app.post('/ad-requests/:id/needs-info', async (request) => {
     const id = parseId(request.params.id)
     const body = parseBody(adRequestRejectSchema, request.body ?? {})
     if (!body.note) throw unprocessable({ note: 'توضیح لازم است تا برای آگهی‌دهنده ارسال شود' })
-    return needsInfoRequest({ id, note: body.note, request })
+    return needsInfoRequest({ id, note: body.note, version: body.version, request })
   })
 
   app.patch('/ad-requests/:id/content', async (request) => {
@@ -3364,10 +3410,8 @@ export async function adminRoutes(app) {
         results.push({
           id: rawId,
           ok: false,
-          // هر خطای این مسیر یا HttpError است (که کد پیش‌فرض 'error' دارد) یا
-          // خطای درایور Postgres با کد SQLSTATE؛ پس code همیشه تعریف شده است.
-          code: error.code,
-          message: error.message,
+          code: error instanceof HttpError ? error.code : 'processing_failed',
+          message: error instanceof HttpError ? error.message : 'پردازش این درخواست با خطا روبه‌رو شد',
         })
       }
     }
@@ -3509,7 +3553,7 @@ export async function adminRoutes(app) {
     const kind = listingKind(request.params.kind)
     const id = parseId(request.params.id)
     const body = parseBody(listingApproveSchema, request.body ?? {})
-    return approveListing({ kind, id, durationDays: body.durationDays, request })
+    return approveListing({ kind, id, durationDays: body.durationDays, version: body.version, request })
   })
 
   app.post('/listings/:kind/:id/reject', async (request) => {
@@ -3517,7 +3561,7 @@ export async function adminRoutes(app) {
     const id = parseId(request.params.id)
     const body = parseBody(listingRejectSchema, request.body ?? {})
     if (!body.note) throw unprocessable({ note: 'دلیل رد را برای آگهی‌دهنده بنویسید' })
-    return rejectListing({ kind, id, note: body.note, reason: body.reason, request })
+    return rejectListing({ kind, id, note: body.note, reason: body.reason, version: body.version, request })
   })
 
   // --- صف گزارش تخلف ------------------------------------------------
@@ -4685,7 +4729,7 @@ export async function adminRoutes(app) {
   // --- تیم و دسترسی‌ها --------------------------------------------------------
 
   function toTeamMember(row) {
-    const openAssigned = Number(row.open_assigned)
+    const openAssigned = Number(row.open_assigned ?? 0)
     return {
       id: String(row.id),
       email: row.email,
@@ -4693,6 +4737,7 @@ export async function adminRoutes(app) {
       role: row.role,
       status: row.status,
       version: Number(row.version),
+      emailVerified: Boolean(row.email_verified_at),
       twoFactorEnabled: Boolean(row.totp_enabled_at),
       lastLoginAt: row.last_login_at,
       createdAt: row.created_at,
@@ -4799,7 +4844,7 @@ export async function adminRoutes(app) {
 
     const { rows } = await query(
       `SELECT u.id, u.email, u.display_name, u.role, u.status, u.version,
-              u.totp_enabled_at, u.last_login_at, u.created_at,
+              u.email_verified_at, u.totp_enabled_at, u.last_login_at, u.created_at,
               (SELECT count(*)::int
                  FROM ad_requests r
                 WHERE r.assigned_to = u.id
@@ -4807,6 +4852,7 @@ export async function adminRoutes(app) {
               ${TOTAL_COLUMN}
          FROM users u
         WHERE u.role IN ('admin', 'moderator', 'finance')
+          AND u.status <> 'deleted'
         ORDER BY u.role, u.display_name, u.id DESC
         LIMIT $1 OFFSET $2`,
       [filters.limit, filters.offset],
@@ -4818,7 +4864,7 @@ export async function adminRoutes(app) {
       map: toTeamMember,
       count: countTotal({
         from: 'users u',
-        where: "WHERE u.role IN ('admin', 'moderator', 'finance')",
+        where: "WHERE u.role IN ('admin', 'moderator', 'finance') AND u.status <> 'deleted'",
       }),
     })
   })
@@ -4837,41 +4883,66 @@ export async function adminRoutes(app) {
       throw new HttpError(409, 'نمی‌توانید دسترسی حساب خودتان را حذف کنید', { code: 'self_lockout' })
     }
 
-    const { rows: currentRows } = await query(
-      'SELECT id, email, display_name, role, status, version FROM users WHERE id = $1',
-      [id],
-    )
-    const current = currentRows[0]
-    if (!current) throw new HttpError(404, 'این کاربر پیدا نشد', { code: 'not_found' })
-    if (Number(data.version) !== Number(current.version)) {
-      throw new HttpError(409, 'این کاربر هم‌زمان تغییر کرده است؛ صفحه را تازه کنید', {
-        code: 'stale_version',
-      })
-    }
+    const updatedMember = await withTransaction(async (client) => {
+      const runQuery = (sql, params) => client.query(sql, params)
+      const { rows: currentRows } = await runQuery(
+        'SELECT id, email, display_name, role, status, version, email_verified_at FROM users WHERE id = $1 FOR UPDATE',
+        [id],
+      )
+      const current = currentRows[0]
+      if (!current) throw new HttpError(404, 'این کاربر پیدا نشد', { code: 'not_found' })
+      if (current.status === 'deleted') {
+        throw new HttpError(409, 'این حساب حذف شده و قابل تغییر نیست', { code: 'account_deleted' })
+      }
+      if (Number(data.version) !== Number(current.version)) {
+        throw new HttpError(409, 'این کاربر هم‌زمان تغییر کرده است؛ صفحه را تازه کنید', {
+          code: 'stale_version',
+        })
+      }
 
-    const { rows } = await query(
-      `UPDATE users
-          SET role = COALESCE($2, role), status = COALESCE($3, status),
-              version = version + 1, updated_at = now()
-        WHERE id = $1 AND version = $4
-        RETURNING id, email, display_name, role, status, version, totp_enabled_at, last_login_at, created_at`,
-      [id, data.role ?? null, data.status ?? null, data.version],
-    )
-    if (!rows[0]) {
-      throw new HttpError(409, 'این کاربر هم‌زمان تغییر کرده است؛ صفحه را تازه کنید', {
-        code: 'stale_version',
+      const targetRole = data.role ?? current.role
+      const targetStatus = data.status ?? current.status
+      const isStaffRole = ['admin', 'moderator', 'finance'].includes(targetRole)
+      if (isStaffRole && targetRole !== current.role && !current.email_verified_at) {
+        throw unprocessable({ role: 'پیش از اعطای دسترسی مدیریتی، ایمیل کاربر باید تأیید شده باشد' })
+      }
+      if (isStaffRole && targetStatus !== 'active' && data.role && data.role !== current.role) {
+        throw unprocessable({ status: 'فقط حساب فعال می‌تواند نقش مدیریتی بگیرد' })
+      }
+
+      const { rows } = await runQuery(
+        `UPDATE users
+            SET role = COALESCE($2, role), status = COALESCE($3, status),
+                version = version + 1, updated_at = now()
+          WHERE id = $1 AND version = $4
+          RETURNING id, email, display_name, role, status, version, email_verified_at, totp_enabled_at, last_login_at, created_at`,
+        [id, data.role ?? null, data.status ?? null, data.version],
+      )
+      if (!rows[0]) {
+        throw new HttpError(409, 'این کاربر هم‌زمان تغییر کرده است؛ صفحه را تازه کنید', {
+          code: 'stale_version',
+        })
+      }
+
+      if (targetStatus === 'suspended' || targetRole !== current.role) {
+        await revokeAllSessions(id, { runQuery })
+        await runQuery('DELETE FROM two_factor_challenges WHERE user_id = $1', [id])
+        await runQuery('DELETE FROM account_tokens WHERE user_id = $1', [id])
+      }
+
+      await recordAudit({
+        client,
+        request,
+        action: 'team.update',
+        entityType: 'user',
+        entityId: id,
+        before: current,
+        after: rows[0],
       })
-    }
-    if (data.status === 'suspended' || data.role === 'member') await revokeAllSessions(id)
-    await recordAudit({
-      request,
-      action: 'team.update',
-      entityType: 'user',
-      entityId: id,
-      before: current,
-      after: rows[0],
+      return toTeamMember(rows[0])
     })
-    return toTeamMember(rows[0])
+
+    return updatedMember
   })
 
   // --- تاریخچه تغییرات --------------------------------------------------------
@@ -5030,6 +5101,12 @@ export async function adminRoutes(app) {
       throw new HttpError(422, 'بازه تاریخ معتبر نیست', {
         code: 'validation_failed',
         fields: { from: 'تاریخ شروع باید قبل از پایان باشد' },
+      })
+    }
+    if (Date.parse(to) - Date.parse(from) > 366 * 86_400_000) {
+      throw new HttpError(422, 'بازه تاریخ حداکثر ۳۶۶ روز مجاز است', {
+        code: 'validation_failed',
+        fields: { to: 'بازه گزارش حداکثر یک سال (۳۶۶ روز) است' },
       })
     }
     return { from, to, campaignId: parsed.campaignId }
@@ -5263,7 +5340,7 @@ export async function adminRoutes(app) {
 
   app.post(
     '/push/broadcast',
-    { config: { rateLimit: { max: 5, timeWindow: '10 minutes' } } },
+    { preHandler: requireStepUp(), config: { rateLimit: { max: 5, timeWindow: '10 minutes' } } },
     async (request, reply) => {
       const broadcastSchema = z
         .object({

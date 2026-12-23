@@ -41,9 +41,13 @@ function tokenUrl(path, token) {
   return `${config.appOrigin}${path}?token=${encodeURIComponent(String(token ?? ''))}`
 }
 
+function singleLine(value, fallback = '') {
+  const cleaned = String(value ?? '').replace(/[\r\n\0]+/g, ' ').trim()
+  return cleaned || fallback
+}
+
 function titleOf(payload) {
-  const title = typeof payload?.title === 'string' ? payload.title.trim() : ''
-  return title || 'درخواست تبلیغ شما'
+  return singleLine(typeof payload?.title === 'string' ? payload.title : '', 'درخواست تبلیغ شما')
 }
 
 /**
@@ -167,11 +171,12 @@ export function renderNotification({ template, payload }) {
   // هشدار جست‌وجوی ذخیره‌شده: لینک مدیریت/لغو با همان توکنی است که صفحهٔ
   // `/alerts/:token` می‌خواند.
   if (template === 'saved_alert_welcome') {
+    const filterLabel = singleLine(data.filterLabel, 'آگهی تازه')
     return {
-      subject: `هشدار جست‌وجو فعال شد — ${data.filterLabel ?? 'آگهی تازه'}`,
+      subject: `هشدار جست‌وجو فعال شد — ${filterLabel}`,
       text: [
         'سلام،',
-        `هشدار جست‌وجوی شما ثبت شد: ${data.filterLabel ?? 'آگهی تازه'}.`,
+        `هشدار جست‌وجوی شما ثبت شد: ${filterLabel}.`,
         'از این به بعد وقتی آگهی تازه‌ای با همین فیلترها منتشر شود، حداکثر یک ایمیل دوره‌ای می‌فرستیم.',
         'مدیریت یا لغو این هشدار:',
         alertUrl(data.token),
@@ -186,11 +191,13 @@ export function renderNotification({ template, payload }) {
     const items = Array.isArray(data.items) ? data.items : []
     if (!items.length) return null
     const more = data.hasMore ? '+' : ''
+    const subjectLabel = singleLine(data.filterLabel, 'هشدار جست‌وجو')
+    const bodyLabel = singleLine(data.filterLabel, 'جست‌وجوی شما')
     return {
-      subject: `${items.length}${more} آگهی تازه — ${data.filterLabel ?? 'هشدار جست‌وجو'}`,
+      subject: `${items.length}${more} آگهی تازه — ${subjectLabel}`,
       text: [
         'سلام،',
-        `آگهی‌های تازه‌ای که با هشدار «${data.filterLabel ?? 'جست‌وجوی شما'}» جورند:`,
+        `آگهی‌های تازه‌ای که با هشدار «${bodyLabel}» جورند:`,
         '',
         ...items.map((item) => `- ${item.title}\n  ${item.url}`),
         ...(data.hasMore ? ['', 'آگهی‌های بیشتری هم منتشر شده؛ فهرست کامل را در سایت ببینید.'] : []),
@@ -209,7 +216,7 @@ export function renderNotification({ template, payload }) {
       subject: `درخواست تبلیغ بیش از ۴۸ ساعت بی‌پاسخ مانده — ${titleOf(data)}`,
       text: [
         'درخواست تبلیغ زیر از صف بازبینی عبور نکرده است:',
-        `برند: ${data.advertiserName ?? 'نامشخص'}`,
+        `برند: ${singleLine(data.advertiserName, 'نامشخص')}`,
         `عنوان: ${titleOf(data)}`,
         `زمان انتظار: ${Number.isFinite(hours) ? hours : 0} ساعت`,
         '',
@@ -360,7 +367,10 @@ export async function dispatchOutboxBatch({
           `UPDATE notification_outbox
               SET status = 'sent', attempts = $2, sent_at = now(), last_error = NULL,
                   next_attempt_at = NULL, updated_at = now(),
-                  payload = CASE WHEN template = ANY($3::text[]) THEN '{}'::jsonb ELSE payload END
+                  payload = CASE
+                    WHEN template = ANY($3::text[]) THEN '{}'::jsonb
+                    ELSE payload - 'token' - 'publicToken'
+                  END
             WHERE id = $1`,
           [row.id, attempts, SENSITIVE_TEMPLATES],
         )

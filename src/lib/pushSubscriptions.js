@@ -122,7 +122,7 @@ export async function upsertPushSubscription({
   return withTransaction(async (client) => {
     const cleanPrefs = await validatePreferences(preferences, client)
     const { rows: existingRows } = await client.query(
-      `SELECT id, manage_secret_hash
+      `SELECT id, manage_secret_hash, web_subscription, user_id
          FROM push_subscriptions
         WHERE token_hash = $1
         FOR UPDATE`,
@@ -135,7 +135,22 @@ export async function upsertPushSubscription({
     if (existingRows[0]) {
       subscriptionId = existingRows[0].id
       const keepSecret = secretsEqual(nextManageSecret, existingRows[0].manage_secret_hash)
-      if (!keepSecret) nextManageSecret = generateManageSecret()
+      if (nextManageSecret && !keepSecret) {
+        throw new HttpError(403, 'دسترسی تغییر تنظیمات این دستگاه مجاز نیست', { code: 'forbidden' })
+      }
+      if (!keepSecret) {
+        const storedWebAuth = existingRows[0].web_subscription?.keys?.auth
+        const sameWebKeys =
+          platform === 'web' &&
+          typeof storedWebAuth === 'string' &&
+          webSubscription?.keys?.auth === storedWebAuth
+        if (!sameWebKeys) {
+          throw new HttpError(403, 'برای به‌روزرسانی این اشتراک، کلید مدیریت معتبر لازم است', {
+            code: 'forbidden',
+          })
+        }
+        nextManageSecret = generateManageSecret()
+      }
 
       await client.query(
         `UPDATE push_subscriptions
@@ -231,34 +246,24 @@ export async function updatePushPreferences({ subscriptionId, manageSecret, pref
 /**
  * غیرفعال‌سازی اشتراک دستگاه.
  */
-export async function deactivatePushSubscription({ subscriptionId, manageSecret, platform, deviceToken }) {
-  if (subscriptionId && manageSecret) {
-    const { rows } = await query(
-      'SELECT id, manage_secret_hash FROM push_subscriptions WHERE id = $1 LIMIT 1',
-      [subscriptionId],
-    )
-    const row = rows[0]
-    if (!row) return { deactivated: false }
-    if (!secretsEqual(manageSecret, row.manage_secret_hash)) {
-      throw new HttpError(403, 'دسترسی لغو اشتراک این دستگاه مجاز نیست', { code: 'forbidden' })
-    }
-    await query(
-      'UPDATE push_subscriptions SET is_active = false, updated_at = now() WHERE id = $1',
-      [subscriptionId],
-    )
-    return { deactivated: true }
+export async function deactivatePushSubscription({ subscriptionId, manageSecret }) {
+  if (!subscriptionId || !manageSecret) {
+    throw new HttpError(422, 'شناسهٔ اشتراک و کلید مدیریت برای لغو اشتراک لازم است', {
+      code: 'validation_failed',
+    })
   }
-
-  if (platform && deviceToken) {
-    const tokenHash = hashPushValue(`${platform}:${deviceToken}`)
-    const { rowCount } = await query(
-      'UPDATE push_subscriptions SET is_active = false, updated_at = now() WHERE token_hash = $1',
-      [tokenHash],
-    )
-    return { deactivated: rowCount > 0 }
+  const { rows } = await query(
+    'SELECT id, manage_secret_hash FROM push_subscriptions WHERE id = $1 LIMIT 1',
+    [subscriptionId],
+  )
+  const row = rows[0]
+  if (!row) return { deactivated: false }
+  if (!secretsEqual(manageSecret, row.manage_secret_hash)) {
+    throw new HttpError(403, 'دسترسی لغو اشتراک این دستگاه مجاز نیست', { code: 'forbidden' })
   }
-
-  throw new HttpError(422, 'شناسهٔ دستگاه یا توکن برای لغو اشتراک لازم است', {
-    code: 'validation_failed',
-  })
+  await query(
+    'UPDATE push_subscriptions SET is_active = false, updated_at = now() WHERE id = $1',
+    [subscriptionId],
+  )
+  return { deactivated: true }
 }

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { config } from '../config.js'
 import { requireRole } from '../lib/authGuard.js'
+import { csrfTokenIsValid, isBrowserRequest } from '../lib/csrf.js'
 import { detectImage, IMAGE_CONTENT_TYPES } from '../lib/imageFile.js'
 import { HttpError } from '../lib/httpError.js'
 import {
@@ -167,6 +168,15 @@ async function serveStoredImage(request, reply) {
 }
 
 export async function mediaRoutes(app) {
+  app.addHook('onRequest', async (request) => {
+    if (request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS') return
+    if (isBrowserRequest(request) && !csrfTokenIsValid(request)) {
+      throw new HttpError(403, 'نشانهٔ امنیتی (CSRF) نامعتبر است؛ صفحه را تازه کنید', {
+        code: 'csrf_token_invalid',
+      })
+    }
+  })
+
   // آپلود پنل هم سقف نرخ دارد: هر فایل تا ۲ مگابایت روی دیسک می‌نشیند و یک
   // کلاینت تکراری/معیوب نباید بتواند دیسک را در دقیقه پر کند.
   app.post(

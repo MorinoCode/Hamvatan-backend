@@ -296,6 +296,15 @@ export async function newsIngestRoutes(app) {
         await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
           `news-ingest:${client.clientId ?? 'env'}:${data.externalId}`,
         ])
+        if (client.clientId) {
+          const { rows: clientCheck } = await db.query(
+            'SELECT is_active FROM news_ingest_clients WHERE id = $1 FOR SHARE',
+            [client.clientId],
+          )
+          if (!clientCheck[0]?.is_active) {
+            throw new HttpError(401, 'کلید دریافت خبر نامعتبر است', { code: 'unauthorized' })
+          }
+        }
         const again = await findExisting(db.query.bind(db), client.clientId, data.externalId)
         if (again) {
           await db.query('COMMIT')

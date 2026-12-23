@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto'
 import { config } from '../config.js'
 import { query, withTransaction } from '../db/pool.js'
 import { createPushTransport } from './pushTransport.js'
 import { sanitizePlainText } from './sanitize.js'
 
 const MAX_RETRIES_DEACTIVATE = 5
+const WORKER_LEASE_SECONDS = 300
 
 function clampText(text, minLen, maxLen, fallback) {
   const clean = sanitizePlainText(String(text ?? '')).trim()
@@ -13,8 +15,15 @@ function clampText(text, minLen, maxLen, fallback) {
 
 function safeTargetUrl(url) {
   const text = String(url ?? '').trim()
-  if (/^\/[A-Za-z0-9_./?&=%-]*$/.test(text)) return text
+  if (/^\/[A-Za-z0-9_./?&=%-]*$/.test(text) && !text.startsWith('//')) return text
   return '/'
+}
+
+function getConfiguredPlatforms(transport) {
+  if (typeof transport?.enabledPlatforms === 'function') {
+    return transport.enabledPlatforms()
+  }
+  return ['web', 'android', 'ios']
 }
 
 /**
@@ -70,22 +79,27 @@ export async function enqueuePushEvent(
 /**
  * یافتن دستگاه‌های فعالِ منطبق با موضوع/فیلترهای رویداد که هنوز رسیدی برای این رویداد ندارند.
  */
-export async function findMatchingSubscriptions(event, { limit = 250 } = {}) {
+export async function findMatchingSubscriptions(event, { limit = 250, platforms = null } = {}) {
+  if (Array.isArray(platforms) && platforms.length === 0) return []
+  const platformFilter = Array.isArray(platforms) ? platforms : null
   const searchableText = `${event.title ?? ''} ${event.body ?? ''}`.toLowerCase()
 
   if (event.channel === 'all' || event.push_scope === 'all') {
+    const params = platformFilter ? [event.id, limit, platformFilter] : [event.id, limit]
+    const platformClause = platformFilter ? 'AND s.platform = ANY($3)' : ''
     const { rows } = await query(
       `SELECT DISTINCT s.id, s.platform, s.device_token, s.web_subscription
          FROM push_subscriptions s
          JOIN push_topic_preferences p ON p.subscription_id = s.id AND p.is_enabled = true
         WHERE s.is_active = true
+          ${platformClause}
           AND NOT EXISTS (
             SELECT 1 FROM push_delivery_receipts r
              WHERE r.event_id = $1 AND r.subscription_id = s.id
           )
         ORDER BY s.id ASC
         LIMIT $2`,
-      [event.id, limit],
+      params,
     )
     return rows.map((row) => ({
       id: String(row.id),
@@ -96,13 +110,15 @@ export async function findMatchingSubscriptions(event, { limit = 250 } = {}) {
   }
 
   if (event.channel === 'news') {
-    const scopeFilter =
-      event.push_scope === 'urgent'
-        ? 'true'
-        : '(p.category_slug IS NULL OR p.category_slug = $2)'
-    const params =
-      event.push_scope === 'urgent' ? [event.id, limit] : [event.id, event.category_slug, limit]
-    const limitParam = event.push_scope === 'urgent' ? '$2' : '$3'
+    const isUrgent = event.push_scope === 'urgent'
+    const scopeFilter = isUrgent ? 'true' : '(p.category_slug IS NULL OR p.category_slug = $2)'
+    const params = isUrgent ? [event.id, limit] : [event.id, event.category_slug, limit]
+    const limitParam = isUrgent ? '$2' : '$3'
+    let platformClause = ''
+    if (platformFilter) {
+      params.push(platformFilter)
+      platformClause = `AND s.platform = ANY($${params.length})`
+    }
 
     const { rows } = await query(
       `SELECT DISTINCT s.id, s.platform, s.device_token, s.web_subscription
@@ -112,6 +128,7 @@ export async function findMatchingSubscriptions(event, { limit = 250 } = {}) {
           AND p.is_enabled = true
           AND p.channel = 'news'
           AND ${scopeFilter}
+          ${platformClause}
           AND NOT EXISTS (
             SELECT 1 FROM push_delivery_receipts r
              WHERE r.event_id = $1 AND r.subscription_id = s.id
@@ -128,6 +145,13 @@ export async function findMatchingSubscriptions(event, { limit = 250 } = {}) {
     }))
   }
 
+  const params = [event.id, event.channel, event.category_slug, event.city_slug, searchableText, limit]
+  let platformClause = ''
+  if (platformFilter) {
+    params.push(platformFilter)
+    platformClause = `AND s.platform = ANY($${params.length})`
+  }
+
   const { rows } = await query(
     `SELECT DISTINCT s.id, s.platform, s.device_token, s.web_subscription
        FROM push_subscriptions s
@@ -138,13 +162,14 @@ export async function findMatchingSubscriptions(event, { limit = 250 } = {}) {
         AND (p.category_slug IS NULL OR p.category_slug = $3)
         AND (p.city_slug IS NULL OR p.city_slug = $4)
         AND (p.q IS NULL OR strpos($5, lower(p.q)) > 0)
+        ${platformClause}
         AND NOT EXISTS (
           SELECT 1 FROM push_delivery_receipts r
            WHERE r.event_id = $1 AND r.subscription_id = s.id
         )
       ORDER BY s.id ASC
       LIMIT $6`,
-    [event.id, event.channel, event.category_slug, event.city_slug, searchableText, limit],
+    params,
   )
   return rows.map((row) => ({
     id: String(row.id),
@@ -159,59 +184,73 @@ async function recordDeliveries(eventId, { sentIds, failedIds, deactivatedIds, l
   const failed = [...new Set(failedIds)]
   const deactivated = [...new Set(deactivatedIds)]
 
-  await withTransaction(async (client) => {
+  return withTransaction(async (client) => {
+    let insertedSent = 0
+    let insertedDeactivated = 0
+    let insertedFailed = 0
+
     for (const subId of sent) {
-      await client.query(
+      const inserted = await client.query(
         `INSERT INTO push_delivery_receipts (event_id, subscription_id, status)
-         VALUES ($1, $2, 'sent') ON CONFLICT DO NOTHING`,
+         VALUES ($1, $2, 'sent') ON CONFLICT DO NOTHING RETURNING 1`,
         [eventId, subId],
       )
+      insertedSent += inserted.rowCount
     }
     for (const subId of deactivated) {
-      await client.query(
+      const inserted = await client.query(
         `INSERT INTO push_delivery_receipts (event_id, subscription_id, status)
-         VALUES ($1, $2, 'deactivated') ON CONFLICT DO NOTHING`,
+         VALUES ($1, $2, 'deactivated') ON CONFLICT DO NOTHING RETURNING 1`,
         [eventId, subId],
       )
-      await client.query(
-        `UPDATE push_subscriptions
-            SET is_active = false,
-                fail_count = fail_count + 1,
-                last_error = $2,
-                updated_at = now()
-          WHERE id = $1`,
-        [subId, lastError ?? 'unregistered'],
-      )
+      if (inserted.rowCount > 0) {
+        insertedDeactivated += inserted.rowCount
+        await client.query(
+          `UPDATE push_subscriptions
+              SET is_active = false,
+                  fail_count = fail_count + 1,
+                  last_error = $2,
+                  updated_at = now()
+            WHERE id = $1`,
+          [subId, lastError ?? 'unregistered'],
+        )
+      }
     }
     for (const subId of failed) {
-      await client.query(
+      const inserted = await client.query(
         `INSERT INTO push_delivery_receipts (event_id, subscription_id, status)
-         VALUES ($1, $2, 'failed') ON CONFLICT DO NOTHING`,
+         VALUES ($1, $2, 'failed') ON CONFLICT DO NOTHING RETURNING 1`,
         [eventId, subId],
       )
-      await client.query(
-        `UPDATE push_subscriptions
-            SET fail_count = fail_count + 1,
-                is_active = CASE WHEN fail_count + 1 >= $3 THEN false ELSE is_active END,
-                last_error = $2,
-                updated_at = now()
-          WHERE id = $1`,
-        [subId, lastError ?? 'delivery_failed', MAX_RETRIES_DEACTIVATE],
-      )
+      if (inserted.rowCount > 0) {
+        insertedFailed += inserted.rowCount
+        await client.query(
+          `UPDATE push_subscriptions
+              SET fail_count = fail_count + 1,
+                  is_active = CASE WHEN fail_count + 1 >= $3 THEN false ELSE is_active END,
+                  last_error = $2,
+                  updated_at = now()
+            WHERE id = $1`,
+          [subId, lastError ?? 'delivery_failed', MAX_RETRIES_DEACTIVATE],
+        )
+      }
     }
 
-    const totalAttempted = sent.length + failed.length + deactivated.length
-    const totalFailed = failed.length + deactivated.length
-    await client.query(
-      `UPDATE push_events
-          SET target_count = target_count + $2,
-              sent_count = sent_count + $3,
-              failed_count = failed_count + $4,
-              last_error = coalesce($5, last_error),
-              updated_at = now()
-        WHERE id = $1`,
-      [eventId, totalAttempted, sent.length, totalFailed, lastError],
-    )
+    const totalAttempted = insertedSent + insertedFailed + insertedDeactivated
+    const totalFailed = insertedFailed + insertedDeactivated
+    if (totalAttempted > 0) {
+      await client.query(
+        `UPDATE push_events
+            SET target_count = target_count + $2,
+                sent_count = sent_count + $3,
+                failed_count = failed_count + $4,
+                last_error = coalesce($5, last_error),
+                updated_at = now()
+          WHERE id = $1`,
+        [eventId, totalAttempted, insertedSent, totalFailed, lastError],
+      )
+    }
+    return totalAttempted
   })
 }
 
@@ -223,21 +262,27 @@ export async function dispatchPushEventsBatch({
   batchSize = config.push.batchSize,
   logger = console,
 } = {}) {
+  const workerId = randomUUID()
+  const enabledPlatforms = getConfiguredPlatforms(transport)
   const { rows: claimedEvents } = await withTransaction(async (client) => {
     return client.query(
       `WITH next_events AS (
          SELECT id FROM push_events
           WHERE status IN ('queued', 'processing')
+            AND (locked_until IS NULL OR locked_until < now())
           ORDER BY created_at ASC, id ASC
           LIMIT 5
           FOR UPDATE SKIP LOCKED
        )
        UPDATE push_events e
           SET status = 'processing',
+              locked_by = $1,
+              locked_until = now() + ($2 * interval '1 second'),
               updated_at = now()
          FROM next_events
         WHERE e.id = next_events.id
        RETURNING e.*`,
+      [workerId, WORKER_LEASE_SECONDS],
     )
   })
 
@@ -250,47 +295,75 @@ export async function dispatchPushEventsBatch({
     eventsProcessed += 1
     let done = false
 
-    while (!done) {
-      const deliveries = await findMatchingSubscriptions(event, { limit: batchSize })
-      if (!deliveries.length) {
-        await query(
-          `UPDATE push_events
-              SET status = 'completed',
-                  completed_at = now(),
-                  updated_at = now()
-            WHERE id = $1`,
-          [event.id],
-        )
-        done = true
-        break
+    try {
+      while (!done) {
+        const deliveries = await findMatchingSubscriptions(event, {
+          limit: batchSize,
+          platforms: enabledPlatforms,
+        })
+        if (!deliveries.length) {
+          await query(
+            `UPDATE push_events
+                SET status = 'completed',
+                    completed_at = now(),
+                    locked_by = NULL,
+                    locked_until = NULL,
+                    updated_at = now()
+              WHERE id = $1 AND locked_by = $2`,
+            [event.id, workerId],
+          )
+          done = true
+          break
+        }
+
+        const result = await transport.sendBatch(deliveries, {
+          title: event.title,
+          body: event.body,
+          targetUrl: event.target_url,
+          channel: event.channel,
+          imageUrl: event.image_url,
+          entityType: event.entity_type,
+          entityId: event.entity_id ? String(event.entity_id) : null,
+        })
+
+        const recorded = await recordDeliveries(event.id, result)
+        totalSent += result.sentIds.length
+        totalFailed += result.failedIds.length
+        totalDeactivated += result.deactivatedIds.length
+
+        if (deliveries.length < batchSize || recorded === 0) {
+          await query(
+            `UPDATE push_events
+                SET status = 'completed',
+                    completed_at = now(),
+                    locked_by = NULL,
+                    locked_until = NULL,
+                    updated_at = now()
+              WHERE id = $1 AND locked_by = $2`,
+            [event.id, workerId],
+          )
+          done = true
+        } else {
+          await query(
+            `UPDATE push_events
+                SET locked_until = now() + ($2 * interval '1 second'),
+                    updated_at = now()
+              WHERE id = $1 AND locked_by = $3`,
+            [event.id, WORKER_LEASE_SECONDS, workerId],
+          )
+        }
       }
-
-      const result = await transport.sendBatch(deliveries, {
-        title: event.title,
-        body: event.body,
-        targetUrl: event.target_url,
-        channel: event.channel,
-        imageUrl: event.image_url,
-        entityType: event.entity_type,
-        entityId: event.entity_id ? String(event.entity_id) : null,
-      })
-
-      await recordDeliveries(event.id, result)
-      totalSent += result.sentIds.length
-      totalFailed += result.failedIds.length
-      totalDeactivated += result.deactivatedIds.length
-
-      if (deliveries.length < batchSize) {
-        await query(
-          `UPDATE push_events
-              SET status = 'completed',
-                  completed_at = now(),
-                  updated_at = now()
-            WHERE id = $1`,
-          [event.id],
-        )
-        done = true
-      }
+    } catch (err) {
+      await query(
+        `UPDATE push_events
+            SET locked_by = NULL,
+                locked_until = NULL,
+                last_error = $2,
+                updated_at = now()
+          WHERE id = $1 AND locked_by = $3`,
+        [event.id, String(err?.message ?? 'dispatch_failed').slice(0, 300), workerId],
+      ).catch(() => {})
+      throw err
     }
 
     logger.info?.({ eventId: String(event.id), channel: event.channel }, 'push event dispatched')

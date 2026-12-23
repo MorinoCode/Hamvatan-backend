@@ -86,6 +86,7 @@ export async function adReportsRoutes(app) {
            JOIN ad_campaigns cp ON cp.id = l.campaign_id
            JOIN advertisers a ON a.id = cp.advertiser_id
           WHERE l.token_hash = $1
+            AND l.revoked_at IS NULL
           LIMIT 1`,
         [sha256(token)],
       )

@@ -55,40 +55,53 @@ export async function createContentReport({ targetType, targetId, reason, detail
     })
   }
 
-  const { rows: saved } = await query(
-    `INSERT INTO content_reports
-       (target_type, target_id, target_slug, target_title, target_url,
-        reason, details, reporter_email)
-     VALUES ($1, $2::bigint, $3, $4, $5, $6, $7, $8)
-     ON CONFLICT (target_type, target_id) DO UPDATE
-       SET target_slug = EXCLUDED.target_slug,
-           target_title = EXCLUDED.target_title,
-           target_url = EXCLUDED.target_url,
-           reason = EXCLUDED.reason,
-           details = EXCLUDED.details,
-           reporter_email = COALESCE(EXCLUDED.reporter_email, content_reports.reporter_email),
-           status = 'open',
-           action_taken = NULL,
-           resolution_note = NULL,
-           resolved_at = NULL,
-           resolved_by = NULL,
-           report_count = content_reports.report_count + 1,
-           last_reported_at = now(),
-           updated_at = now()
-     RETURNING id, report_count`,
-    [
-      targetType,
-      targetId,
-      row.slug,
-      row.title,
-      target.url(row.slug),
-      reason,
-      details ?? null,
-      reporterEmail ?? null,
-    ],
-  )
+  const saved = await withTransaction(async (client) => {
+    const { rows: upserted } = await client.query(
+      `INSERT INTO content_reports
+         (target_type, target_id, target_slug, target_title, target_url,
+          reason, details, reporter_email)
+       VALUES ($1, $2::bigint, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT (target_type, target_id) DO UPDATE
+         SET target_slug = EXCLUDED.target_slug,
+             target_title = EXCLUDED.target_title,
+             target_url = EXCLUDED.target_url,
+             reason = EXCLUDED.reason,
+             details = CASE
+               WHEN content_reports.status <> 'open' THEN EXCLUDED.details
+               ELSE COALESCE(EXCLUDED.details, content_reports.details)
+             END,
+             reporter_email = COALESCE(content_reports.reporter_email, EXCLUDED.reporter_email),
+             status = 'open',
+             action_taken = NULL,
+             resolution_note = NULL,
+             resolved_at = NULL,
+             resolved_by = NULL,
+             report_count = content_reports.report_count + 1,
+             last_reported_at = now(),
+             updated_at = now()
+       RETURNING id, report_count`,
+      [
+        targetType,
+        targetId,
+        row.slug,
+        row.title,
+        target.url(row.slug),
+        reason,
+        details ?? null,
+        reporterEmail ?? null,
+      ],
+    )
 
-  return { id: String(saved[0].id), reportCount: Number(saved[0].report_count) }
+    await client.query(
+      `INSERT INTO content_report_submissions
+         (report_id, reason, details, reporter_email)
+       VALUES ($1, $2, $3, $4)`,
+      [upserted[0].id, reason, details ?? null, reporterEmail ?? null],
+    )
+    return upserted[0]
+  })
+
+  return { id: String(saved.id), reportCount: Number(saved.report_count) }
 }
 
 const REPORT_SELECT = `
@@ -191,6 +204,9 @@ export async function resolveContentReport({ id, action, note, request }) {
     if (!report) throw new HttpError(404, 'این گزارش پیدا نشد', { code: 'not_found' })
     if (report.status !== 'open') {
       throw new HttpError(409, 'این گزارش قبلاً بررسی شده است', { code: 'already_reviewed' })
+    }
+    if (action === 'remove' && report.target_type === 'news' && request.authUser?.role !== 'admin') {
+      throw new HttpError(403, 'برداشتن خبر فقط در اختیار مدیر اصلی است', { code: 'forbidden' })
     }
 
     const takedown =

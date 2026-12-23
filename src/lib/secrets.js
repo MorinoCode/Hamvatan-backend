@@ -1,10 +1,11 @@
 // پاک‌سازی رازها از متن/لاگ و نگهبان تنظیمات تولید.
 // این ماژول هیچ import داخلی ندارد تا config.js بتواند بدون چرخه آن را بخواند.
 
-const DATABASE_URL_PATTERN = /(postgres(?:ql)?:\/\/[^:\s/@]+:)([^@\s]+)(@)/gi
+const DATABASE_URL_PATTERN = /(postgres(?:ql)?:\/\/[^:\s/@]*:)([^@\s]+)(@)/gi
 const BEARER_PATTERN = /(\bBearer\s+)[A-Za-z0-9._~+/=-]+/gi
-const QUERY_SECRET_PATTERN = /([?&](?:token|key|secret|password|code)=)[^&\s#]+/gi
-const STATUS_TOKEN_PATTERN = /(\/status\/)[^/?#\s]+/gi
+const QUERY_SECRET_PATTERN =
+  /([?&](?:[a-z0-9_.-]*(?:token|key|secret|password|sig(?:nature)?)|code)=)[^&\s#]+/gi
+const STATUS_TOKEN_PATTERN = /(\/status\/(?:(?:job|classified)\/)?|\/ad-reports\/|\/alerts\/)[^/?#\s]+/gi
 
 /** `postgres://user:pass@host/db` → `postgres://user:[redacted]@host/db` */
 export function redactDatabaseUrl(value) {

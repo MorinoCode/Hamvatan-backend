@@ -50,7 +50,7 @@ export async function recordSearchQuery({ scope, term, category, zero, logger = 
          SET searches = search_stats_daily.searches + 1,
              zero_results = search_stats_daily.zero_results + EXCLUDED.zero_results,
              last_seen_at = now()`,
-      [scope, String(category ?? ''), normalized, zero ? 1 : 0],
+      [scope, String(category ?? '').slice(0, 64), normalized, zero ? 1 : 0],
     )
     return true
   } catch (error) {

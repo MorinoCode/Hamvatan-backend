@@ -28,6 +28,7 @@ for (const [net, prefix] of [
   ['172.16.0.0', 12],
   ['192.0.0.0', 24],
   ['192.0.2.0', 24],
+  ['192.88.99.0', 24],
   ['192.168.0.0', 16],
   ['198.18.0.0', 15],
   ['198.51.100.0', 24],
@@ -38,13 +39,16 @@ for (const [net, prefix] of [
   BLOCKED.addSubnet(net, prefix, 'ipv4')
 }
 for (const [net, prefix] of [
-  ['::', 128],
-  ['::1', 128],
+  ['::', 96],
   ['64:ff9b::', 96],
+  ['64:ff9b:1::', 48],
   ['100::', 64],
+  ['2001::', 32],
   ['2001:db8::', 32],
+  ['2002::', 16],
   ['fc00::', 7],
   ['fe80::', 10],
+  ['fec0::', 10],
   ['ff00::', 8],
 ]) {
   BLOCKED.addSubnet(net, prefix, 'ipv6')
@@ -53,10 +57,12 @@ for (const [net, prefix] of [
 export function isPublicAddress(address) {
   const family = isIP(address)
   if (!family) return false
-  // IPv4 نگاشت‌شده در IPv6 (::ffff:10.0.0.1 یا ::ffff:a00:1) با قاعدهٔ IPv4 سنجیده می‌شود.
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address)
+  // هر شکل IPv4 نگاشت‌شده/ترجمه‌شده (::ffff:... یا 0:0:0:0:0:ffff:...) با قاعدهٔ IPv4 سنجیده می‌شود.
+  const mapped = /^(?:0*:){5}ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address) || /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address)
   if (mapped) return isIP(mapped[1]) === 4 && !BLOCKED.check(mapped[1], 'ipv4')
-  const hexMapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(address)
+  const hexMapped =
+    /^(?:0*:){5}ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(address) ||
+    /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(address)
   if (hexMapped) {
     const high = parseInt(hexMapped[1], 16)
     const low = parseInt(hexMapped[2], 16)
@@ -86,7 +92,7 @@ const guardedLookup = (isAllowed) => (hostname, options, callback) => {
   })
 }
 
-function requestOnce(url, { timeoutMs, maxBytes }, isAllowed) {
+function requestOnce(url, { timeoutMs, maxBytes, deadlineAt = Date.now() + timeoutMs }, isAllowed) {
   return new Promise((resolve, reject) => {
     const client = url.protocol === 'https:' ? https : http
     // IP خام در نشانی از lookup نمی‌گذرد؛ همین‌جا بررسی می‌شود.
@@ -95,7 +101,26 @@ function requestOnce(url, { timeoutMs, maxBytes }, isAllowed) {
       reject(new CoverImageError('blocked_address', 'نشانی تصویر به شبکهٔ داخلی اشاره می‌کند'))
       return
     }
-    const req = client.get(
+    const remainingMs = Math.max(1, deadlineAt - Date.now())
+    if (remainingMs <= 1) {
+      reject(new CoverImageError('timeout', 'دانلود تصویر بیش از حد طول کشید'))
+      return
+    }
+    let settled = false
+    let req
+    const finishError = (err) => {
+      if (settled) return
+      settled = true
+      clearTimeout(wallTimer)
+      reject(err)
+    }
+    const wallTimer = setTimeout(() => {
+      const err = new CoverImageError('timeout', 'دانلود تصویر بیش از حد طول کشید')
+      req?.destroy(err)
+      finishError(err)
+    }, Math.min(timeoutMs, remainingMs))
+
+    req = client.get(
       url,
       {
         lookup: guardedLookup(isAllowed),
@@ -106,38 +131,55 @@ function requestOnce(url, { timeoutMs, maxBytes }, isAllowed) {
         const status = res.statusCode
         if (status >= 300 && status < 400 && res.headers.location) {
           res.resume()
-          resolve({ redirect: new URL(res.headers.location, url) })
+          try {
+            const nextUrl = new URL(res.headers.location, url)
+            if (!settled) {
+              settled = true
+              clearTimeout(wallTimer)
+              resolve({ redirect: nextUrl })
+            }
+          } catch {
+            finishError(new CoverImageError('invalid_url', 'نشانی تصویر معتبر نیست'))
+          }
           return
         }
         if (status !== 200) {
           res.resume()
-          reject(new CoverImageError('download_failed', `دانلود تصویر ناموفق بود (HTTP ${status})`))
+          finishError(new CoverImageError('download_failed', `دانلود تصویر ناموفق بود (HTTP ${status})`))
           return
         }
         const declared = Number(res.headers['content-length'] || 0)
         if (declared > maxBytes) {
           res.destroy()
-          reject(new CoverImageError('too_large', 'حجم تصویر بیشتر از حد مجاز است'))
+          finishError(new CoverImageError('too_large', 'حجم تصویر بیشتر از حد مجاز است'))
           return
         }
         const chunks = []
         let size = 0
+        let chunkCount = 0
         res.on('data', (chunk) => {
+          chunkCount += 1
           size += chunk.length
-          if (size > maxBytes) {
+          if (size > maxBytes || chunkCount > 8192) {
             res.destroy()
-            reject(new CoverImageError('too_large', 'حجم تصویر بیشتر از حد مجاز است'))
+            finishError(new CoverImageError('too_large', 'حجم تصویر بیشتر از حد مجاز است'))
             return
           }
           chunks.push(chunk)
         })
-        res.on('end', () => resolve({ buffer: Buffer.concat(chunks) }))
-        res.on('error', reject)
+        res.on('end', () => {
+          if (!settled) {
+            settled = true
+            clearTimeout(wallTimer)
+            resolve({ buffer: Buffer.concat(chunks) })
+          }
+        })
+        res.on('error', (error) => finishError(error))
       },
     )
     req.on('timeout', () => req.destroy(new CoverImageError('timeout', 'دانلود تصویر بیش از حد طول کشید')))
     req.on('error', (error) =>
-      reject(error instanceof CoverImageError ? error : new CoverImageError('download_failed', 'دانلود تصویر ناموفق بود')),
+      finishError(error instanceof CoverImageError ? error : new CoverImageError('download_failed', 'دانلود تصویر ناموفق بود')),
     )
   })
 }
@@ -157,18 +199,21 @@ export async function downloadRemoteImage(
   } catch {
     throw new CoverImageError('invalid_url', 'نشانی تصویر معتبر نیست')
   }
+  const deadlineAt = Date.now() + settings.timeoutMs * 2
   for (let hop = 0; hop <= 3; hop += 1) {
     if (url.protocol !== 'https:' && url.protocol !== 'http:') {
       throw new CoverImageError('invalid_url', 'نشانی تصویر باید http یا https باشد')
     }
-    const result = await requestOnce(url, settings, isAllowedAddress)
+    const result = await requestOnce(url, { ...settings, deadlineAt }, isAllowedAddress)
     if (result.buffer) return result.buffer
     url = result.redirect
   }
   throw new CoverImageError('download_failed', 'ریدایرکت‌های تصویر بیش از حد است')
 }
 
-/** هر فرمتی که sharp بشناسد → WebP با حداکثر عرض تنظیم‌شده، بدون متادیتا. */
+const ALLOWED_INGEST_FORMATS = new Set(['jpeg', 'png', 'webp', 'avif'])
+
+/** هر فرمت مجاز که sharp بشناسد → WebP با حداکثر عرض تنظیم‌شده، بدون متادیتا. */
 export async function convertToWebp(buffer, settings = config.ingest.image) {
   let image
   try {
@@ -176,7 +221,9 @@ export async function convertToWebp(buffer, settings = config.ingest.image) {
     const meta = await image.metadata()
     // defensive: no known input passes sharp's decode without dimensions, so untestable.
     /* c8 ignore next */
-    if (!meta.width || !meta.height) throw new Error('no dimensions')
+    if (!meta.width || !meta.height || !ALLOWED_INGEST_FORMATS.has(meta.format)) {
+      throw new Error('unsupported image')
+    }
   } catch {
     throw new CoverImageError('invalid_image', 'فایل دانلودشده تصویر معتبر نیست')
   }
@@ -224,7 +271,7 @@ export async function ingestCoverImage(sourceUrl) {
     try {
       return { url: await storeRemotely(webp.buffer), width: webp.width, height: webp.height, storage: 'object' }
     } catch (error) {
-      throw new CoverImageError('storage_failed', `ذخیرهٔ تصویر ناموفق بود: ${error.message}`)
+      throw new CoverImageError('storage_failed', 'ذخیرهٔ تصویر ناموفق بود', { cause: error })
     }
   }
   return { url: await storeLocally(webp.buffer), width: webp.width, height: webp.height, storage: 'local' }
