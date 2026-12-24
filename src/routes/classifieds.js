@@ -98,13 +98,17 @@ export async function classifiedsRoutes(app) {
 
   // keyset: ادامهٔ فهرست با cursor (published_at DESC, id DESC)، بدون شمارش کل.
   app.get('/', async (request) => {
-    const { category, limit, cursor, q } = parseCursorQuery(request.query)
+    const { category, city, limit, cursor, q } = parseCursorQuery(request.query)
 
     const params = []
     const conditions = []
     if (category) {
       params.push(category)
       conditions.push(`a.category_slug = $${params.length}`)
+    }
+    if (city) {
+      params.push(city)
+      conditions.push(`l.slug = $${params.length}`)
     }
     // جست‌وجو سمت سرور با امتیاز ارتباط؛ متن با پیشوند `:*` (کلمهٔ نیمه‌کاره)،
     // عنوان با ILIKE/trigram. cursor در این حالت امتیاز را هم نگه می‌دارد.
