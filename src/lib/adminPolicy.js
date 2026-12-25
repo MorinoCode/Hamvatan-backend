@@ -18,6 +18,7 @@ const FINANCE_ALLOWED = new Set([
 const MODERATOR_ALLOWED = new Set([
   'GET /stats',
   'GET /ads',
+  'GET /placements',
   'GET /ad-requests',
   'GET /ad-requests/assignees',
   // نوار ظرفیت و پیش‌بررسی تداخل، فقط‌خواندنی و بخشی از همان تصمیم تأیید هستند.

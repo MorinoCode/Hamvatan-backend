@@ -177,7 +177,10 @@ export function listingReceipt(row, { kind, duplicate }) {
  */
 export function normalizePhone(raw) {
   if (!raw) return null
-  const digits = raw.replace(/\D/g, '')
+  const latin = String(raw)
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+  const digits = latin.replace(/\D/g, '')
   if (!digits) return null
   // اگر با 00 یا + شروع شده، پیش‌شمارهٔ کشور وجود دارد
   if (digits.startsWith('00')) {
