@@ -1,0 +1,42 @@
+name: Branch Policy
+
+on:
+  pull_request:
+    branches:
+      - main
+      - dev
+
+permissions:
+  contents: read
+
+jobs:
+  branch-policy:
+    name: branch-policy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce branch merge policy
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          echo "PR: ${HEAD_REPO}:${HEAD_REF} -> ${BASE_REPO}:${BASE_REF}"
+
+          if [ "$BASE_REF" = "main" ]; then
+            if [ "$HEAD_REPO" != "$BASE_REPO" ] || [ "$HEAD_REF" != "dev" ]; then
+              echo "::error::فقط شاخهٔ dev همین مخزن اجازهٔ merge به main را دارد. (Only '${BASE_REPO}:dev' can be merged into 'main'.)"
+              exit 1
+            fi
+            echo "Allowed: dev -> main"
+            exit 0
+          fi
+
+          if [ "$BASE_REF" = "dev" ]; then
+            if [ "$HEAD_REF" = "main" ] || [ "$HEAD_REF" = "dev" ]; then
+              echo "::error::شاخهٔ ${HEAD_REF} نمی‌تواند به dev merge شود؛ از شاخهٔ جدا (مثل feat/* یا fix/*) استفاده کنید."
+              exit 1
+            fi
+            echo "Allowed: ${HEAD_REF} -> dev"
+            exit 0
+          fi
