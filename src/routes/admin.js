@@ -11,6 +11,7 @@ import { reportGuard } from '../lib/reportGuard.js'
 import { ctrPercent } from '../lib/adMetrics.js'
 import { loadContentReport, resolveContentReport } from '../lib/contentReports.js'
 import { assertAdminScope } from '../lib/adminPolicy.js'
+import { loadAllAppConfigs, SEMVER_PATTERN, updateAppConfig } from '../lib/appVersion.js'
 import { newsReviewRoutes } from './adminNewsReview.js'
 import {
   listOutboxNotifications,
@@ -5398,4 +5399,56 @@ export async function adminRoutes(app) {
       return reply.code(201).send({ event, dispatch })
     },
   )
+
+  // تنظیمات نسخهٔ اپلیکیشن‌های موبایل (iOS / Android) برای Soft/Force Update و نگهداری.
+  app.get('/app-config', { preHandler: requireRole('admin') }, async () => {
+    const map = await loadAllAppConfigs({ bypassCache: true })
+    return { items: [map.ios, map.android] }
+  })
+
+  app.patch('/app-config/:platform', { preHandler: requireRole('admin') }, async (request) => {
+    const platform = String(request.params?.platform ?? '').trim().toLowerCase()
+    const nullableText = (max) =>
+      z
+        .union([z.string(), z.null()])
+        .transform((value) => (value === null ? null : sanitizePlainText(value) || null))
+        .refine((value) => value === null || value.length <= max, `حداکثر ${max} نویسه مجاز است`)
+
+    const bodySchema = z
+      .object({
+        minSupportedVersion: z
+          .string()
+          .trim()
+          .regex(SEMVER_PATTERN, 'فرمت نسخه باید X.Y.Z باشد')
+          .optional(),
+        latestVersion: z
+          .string()
+          .trim()
+          .regex(SEMVER_PATTERN, 'فرمت نسخه باید X.Y.Z باشد')
+          .optional(),
+        storeUrl: z
+          .union([z.string(), z.null()])
+          .transform((value) => (value === null ? null : value.trim() || null))
+          .optional(),
+        updateMessage: nullableText(300).optional(),
+        maintenance: z.boolean().optional(),
+        maintenanceMessage: nullableText(300).optional(),
+      })
+      .strict()
+
+    const patch = parseBody(bodySchema, request.body)
+    const before = await loadAllAppConfigs({ bypassCache: true })
+    const updated = await updateAppConfig(platform, patch, request.authUser?.id ?? null)
+
+    await recordAudit({
+      request,
+      action: 'app_config.update',
+      entityType: 'app_config',
+      entityId: null,
+      before: before[platform] ?? null,
+      after: updated,
+    })
+
+    return updated
+  })
 }

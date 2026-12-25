@@ -192,6 +192,7 @@ async function serveStoredImage(request, reply) {
 
   return reply
     .type(contentType)
+    .header('Cross-Origin-Resource-Policy', 'cross-origin')
     .header('Cache-Control', 'public, max-age=31536000, immutable')
     .send(stream)
 }

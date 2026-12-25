@@ -25,6 +25,7 @@ const SENSITIVE_URL_PREFIXES = [
   '/api/ad-requests/status',
   '/api/health',
   '/api/metrics',
+  '/api/app-config',
 ]
 
 function isSensitiveUrl(rawUrl) {

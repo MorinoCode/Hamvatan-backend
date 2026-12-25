@@ -34,7 +34,9 @@ import { PostgresRateLimitStore } from './lib/rateLimitStore.js'
 import { maskRequestUrl, redactSecrets } from './lib/secrets.js'
 import { attachSession } from './lib/session.js'
 import { APP_VERSION } from './lib/version.js'
+import { evaluateAppVersion, getAppConfig } from './lib/appVersion.js'
 import { adRequestsRoutes } from './routes/adRequests.js'
+import { appConfigRoutes } from './routes/appConfig.js'
 import { alertsRoutes } from './routes/alerts.js'
 import { adReportsRoutes } from './routes/adReports.js'
 import { adminRoutes } from './routes/admin.js'
@@ -152,7 +154,7 @@ export async function buildApp({ logger = true, readinessProbe = collectReadines
       else callback(null, false)
     },
     methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', CSRF_HEADER],
+    allowedHeaders: ['Content-Type', CSRF_HEADER, 'X-App-Platform', 'X-App-Version'],
     maxAge: 600,
   })
 
@@ -403,6 +405,7 @@ export async function buildApp({ logger = true, readinessProbe = collectReadines
         },
       )
 
+      await api.register(appConfigRoutes, { prefix: '/app-config' })
       await api.register(authRoutes, { prefix: '/auth' })
       await api.register(newsRoutes, { prefix: '/news' })
       // دریافت خبر از ایجنت ترجمه (کلید ثابت در هدر، بدون نشست پنل).
@@ -431,6 +434,48 @@ export async function buildApp({ logger = true, readinessProbe = collectReadines
       await api.register(mediaRoutes)
       // پنل مدیریت (نقش admin) — کامل جدا از API عمومی، ولی همان دیتابیس.
       await api.register(adminRoutes, { prefix: '/admin' })
+
+      // گیت نسخهٔ اپلیکیشن‌های موبایل: فقط وقتی کلاینت هدر X-App-Platform بفرستد
+      // بررسی می‌شود (وب‌سایت و درخواست‌های بی‌هدر هیچ کوئری اضافه‌ای نمی‌سازند).
+      const VERSION_GATE_EXEMPT = [
+        '/api/app-config',
+        '/api/health',
+        '/api/metrics',
+        '/api/media/',
+        '/api/admin/',
+      ]
+      api.addHook('preHandler', async (request) => {
+        const rawPlatform = String(request.headers['x-app-platform'] ?? '').trim().toLowerCase()
+        if (rawPlatform !== 'ios' && rawPlatform !== 'android') return
+        const cleanPath = String(request.url ?? '').split('?')[0]
+        if (VERSION_GATE_EXEMPT.some((prefix) => cleanPath.startsWith(prefix))) return
+
+        const clientVersion = String(request.headers['x-app-version'] ?? '').trim() || undefined
+        const appCfg = await getAppConfig(rawPlatform)
+        const status = evaluateAppVersion(appCfg, clientVersion)
+        if (status === 'maintenance') {
+          throw new HttpError(
+            503,
+            appCfg.maintenanceMessage || 'اپلیکیشن موقتاً در حال به‌روزرسانی است؛ کمی بعد تلاش کنید.',
+            { code: 'maintenance', details: { platform: rawPlatform } },
+          )
+        }
+        if (status === 'force') {
+          throw new HttpError(
+            426,
+            appCfg.updateMessage || 'برای ادامهٔ استفاده از هم‌وطن، لطفاً اپلیکیشن را به‌روزرسانی کنید.',
+            {
+              code: 'upgrade_required',
+              details: {
+                platform: rawPlatform,
+                minSupportedVersion: appCfg.minSupportedVersion,
+                latestVersion: appCfg.latestVersion,
+                storeUrl: appCfg.storeUrl,
+              },
+            },
+          )
+        }
+      })
 
       // خزنده‌ها پاسخ‌های JSON/خصوصی API را ایندکس نکنند، ولی تصاویر عمومی سایت
       // (کاور خبر، لوگو، تصویر آگهی) برای og:image و image sitemap باز بمانند.
