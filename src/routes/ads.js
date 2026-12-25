@@ -277,13 +277,21 @@ export async function adsRoutes(app) {
     // (بدون max-age، مرورگر پاسخ تازه را برای چند ثانیه سرو می‌کرد و ویرایش پنل
     // روی رفرش هم دیده نمی‌شد.)
     if (request.method === 'GET') {
-      // ETag مبتنی بر هشِ محتوای آگهی‌ها برای اعتبارسنجی مشروط
+      // ETag مبتنی بر هشِ محتوای آگهی‌ها برای اعتبارسنجی مشروط (سازگار با weak/multi-tag).
       const etag = reply.getHeader('ETag')
-      if (etag) {
-        const ifNoneMatch = request.headers['if-none-match']
-        if (ifNoneMatch === etag) {
+      if (etag && reply.statusCode === 200) {
+        const ifNoneMatch = String(request.headers['if-none-match'] ?? '')
+        const normalized = String(etag).replace(/^W\//i, '')
+        const matched =
+          ifNoneMatch.trim() === '*' ||
+          ifNoneMatch
+            .split(',')
+            .map((t) => t.trim().replace(/^W\//i, ''))
+            .includes(normalized)
+        if (matched) {
+          reply.header('Cache-Control', 'no-cache')
           reply.code(304)
-          return
+          return ''
         }
       }
       reply.header('Cache-Control', 'no-cache')

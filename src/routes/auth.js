@@ -529,8 +529,8 @@ export async function authRoutes(app) {
         if (failure?.lockedUntil && new Date(failure.lockedUntil).getTime() > Date.now()) {
           throw tooManyAttempts(retryAfterSeconds(failure.lockedUntil))
         }
-        if (failure?.delayMs) {
-          await new Promise((resolve) => setTimeout(resolve, failure.delayMs))
+        if (failure?.failures) {
+          await sleep(progressiveDelayMs({ failures: failure.failures }))
         }
         throw new HttpError(401, 'کد ورود نادرست است', {
           code: 'invalid_code',

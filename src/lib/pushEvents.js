@@ -402,7 +402,8 @@ export async function dispatchPushEventsBatch({
           backoffSeconds,
         ],
       ).catch(() => {})
-      throw err
+      logger.warn?.({ eventId: String(event.id), err }, 'push event dispatch failed')
+      continue
     }
 
     logger.info?.({ eventId: String(event.id), channel: event.channel }, 'push event dispatched')

@@ -116,7 +116,9 @@ export function evaluateAppVersion(config, clientVersion) {
   if (!clientVersion) return 'ok'
 
   const cmpMin = compareSemver(clientVersion, config.minSupportedVersion)
-  if (cmpMin !== null && cmpMin < 0) return 'force'
+  // نسخهٔ غیرقابل‌تجزیه (غیر-semver) نباید در برابر حداقل نسخهٔ تعیین‌شده بای‌پس شود.
+  if (cmpMin === null) return 'force'
+  if (cmpMin < 0) return 'force'
 
   const cmpLatest = compareSemver(clientVersion, config.latestVersion)
   if (cmpLatest !== null && cmpLatest < 0) return 'soft'

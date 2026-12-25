@@ -16,12 +16,12 @@ const TARGETS = {
   classified: {
     table: 'classified_ads',
     url: (slug) => `/classifieds/${slug}`,
-    publicCondition: "status = 'active' AND expires_at > now()",
+    publicCondition: "status = 'active' AND published_at <= now() AND (expires_at IS NULL OR expires_at > now())",
   },
   job: {
     table: 'job_ads',
     url: (slug) => `/jobs/${slug}`,
-    publicCondition: "status = 'active' AND expires_at > now()",
+    publicCondition: "status = 'active' AND published_at <= now() AND (expires_at IS NULL OR expires_at > now())",
   },
   news: {
     // همان ویو عمومی اخبار؛ خبر draft/archived اصلاً در آن نیست.

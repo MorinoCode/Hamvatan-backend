@@ -144,7 +144,7 @@ const optionalNullableText = (max) =>
 // و نباید کلاینت مجبور شود دامنه را هاردکد کند؛ مسیر دستی همچنان باید http(s) باشد.
 // کاور خبر هم از مسیر خودش سرو می‌شود (`/api/media/news/...`)؛ قاعده یکی است.
 const UPLOADED_IMAGE_PATH =
-  /^\/api\/media\/(?:ads|businesses|news)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpg|webp)$/i
+  /^\/api\/media\/(?:ads|businesses|news|ad-requests)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpg|webp)$/i
 const isImageUrl = (value) => /^https?:\/\/[^\s]+$/i.test(value) || UPLOADED_IMAGE_PATH.test(value)
 
 // برای فیلدهای اختیاری: null یا رشته خالی یعنی «پاک کن»؛ بقیه باید http(s) باشد.
@@ -1102,18 +1102,30 @@ async function approveListing({ kind, id, durationDays, version, request }) {
   })
 
   const approvedListing = await loadListing(kind, id)
-  await enqueuePushEvent({ query }, {
-    entityType: kind,
-    entityId: id,
-    triggerKind: 'approve',
-    channel: kind,
-    categorySlug: approvedListing.categorySlug,
-    citySlug: approvedListing.citySlug ?? null,
-    pushScope: 'category',
-    title: kind === 'job' ? `آگهی کاری تازه: ${approvedListing.title}` : `آگهی متفرقه تازه: ${approvedListing.title}`,
-    body: approvedListing.summary ?? approvedListing.description ?? approvedListing.title,
-    targetUrl: kind === 'job' ? `/jobs/${approvedListing.slug}` : `/classifieds/${approvedListing.slug}`,
-  })
+  const categoryTable = kind === 'job' ? 'job_categories' : 'classified_categories'
+  const { rows: metaRows } = await query(
+    `SELECT t.slug, c.slug AS category_slug, l.slug AS city_slug
+       FROM ${table} t
+       JOIN ${categoryTable} c ON c.id = t.category_id
+       LEFT JOIN locations l ON l.id = t.location_id
+      WHERE t.id = $1`,
+    [id],
+  )
+  const meta = metaRows[0] ?? {}
+  if (meta.slug) {
+    await enqueuePushEvent({ query }, {
+      entityType: kind,
+      entityId: id,
+      triggerKind: 'approve',
+      channel: kind,
+      categorySlug: meta.category_slug ?? null,
+      citySlug: meta.city_slug ?? null,
+      pushScope: 'category',
+      title: kind === 'job' ? `آگهی کاری تازه: ${approvedListing.title}` : `آگهی متفرقه تازه: ${approvedListing.title}`,
+      body: approvedListing.summary ?? approvedListing.description ?? approvedListing.title,
+      targetUrl: kind === 'job' ? `/jobs/${meta.slug}` : `/classifieds/${meta.slug}`,
+    })
+  }
   return approvedListing
 }
 
@@ -2946,6 +2958,7 @@ export async function adminRoutes(app) {
       status: pickString(request.query.status),
       assigned: pickString(request.query.assigned),
       duplicates: pickString(request.query.duplicates),
+      overdue: pickString(request.query.overdue),
       sort: pickString(request.query.sort),
       limit: pickString(request.query.limit),
       offset: pickString(request.query.offset),
@@ -2983,9 +2996,6 @@ export async function adminRoutes(app) {
     } else if (filters.duplicates === 'exclude') {
       conditions.push('r.duplicate_of IS NULL')
     }
-    // adRequestQuerySchema فیلتر overdue را می‌شناسد، اما این handler آن را از
-    // query به parseQuery نمی‌دهد؛ پس filters.overdue همیشه undefined است.
-    /* c8 ignore start */
     if (filters.overdue === 'only') {
       conditions.push(
         "r.status IN ('pending', 'needs_info') AND r.created_at < now() - interval '48 hours'",
@@ -3480,6 +3490,8 @@ export async function adminRoutes(app) {
                                    AND status = 'pending_review')::int AS pending_job,
                 count(*) FILTER (WHERE duplicate_of IS NOT NULL
                                    AND status = 'pending_review')::int AS duplicates,
+                count(*) FILTER (WHERE status = 'pending_review'
+                                   AND created_at < now() - interval '48 hours')::int AS overdue,
                 floor(extract(epoch FROM now() - min(created_at)
                               FILTER (WHERE status = 'pending_review')))::int AS oldest_open_age_seconds
            FROM (${LISTING_SELECT}) t`,
