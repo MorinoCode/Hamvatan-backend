@@ -1,6 +1,20 @@
 import { query } from '../db/pool.js'
 import { normalizeIp } from './session.js'
 
+const REDACTED_AUDIT_KEY_PATTERN =
+  /password|secret|token|apikey|api_key|privatekey|private_key|recoverycodes|recovery_codes|totp/i
+
+function redactAuditValue(value, depth = 0) {
+  if (depth > 6 || value === null || value === undefined) return value
+  if (Array.isArray(value)) return value.map((item) => redactAuditValue(item, depth + 1))
+  if (typeof value !== 'object') return value
+  const out = {}
+  for (const [key, entry] of Object.entries(value)) {
+    out[key] = REDACTED_AUDIT_KEY_PATTERN.test(key) ? '[redacted]' : redactAuditValue(entry, depth + 1)
+  }
+  return out
+}
+
 // ثبت تغییرات مدیریتی در یک جدول مستقل. client اختیاری است تا فراخوانی داخل
 // تراکنش همان تغییر باشد؛ در غیر این صورت از pool استفاده می‌شود.
 export async function recordAudit({
@@ -21,8 +35,8 @@ export async function recordAudit({
     action,
     entityType,
     entityId === null || entityId === undefined ? null : String(entityId),
-    before ? JSON.stringify(before) : null,
-    after ? JSON.stringify(after) : null,
+    before ? JSON.stringify(redactAuditValue(before)) : null,
+    after ? JSON.stringify(redactAuditValue(after)) : null,
     normalizeIp(request?.ip),
     request?.headers?.['user-agent'] ? String(request.headers['user-agent']).slice(0, 300) : null,
   ]

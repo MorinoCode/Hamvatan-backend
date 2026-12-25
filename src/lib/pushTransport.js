@@ -1,3 +1,4 @@
+import dns from 'node:dns'
 import https from 'node:https'
 import { isIP } from 'node:net'
 import * as webpush from 'web-push'
@@ -69,11 +70,11 @@ export function isAllowedWebPushEndpoint(rawUrl, { isProduction = config.isProdu
   if (url.protocol !== 'https:' || url.username || url.password) return false
   if (url.port && url.port !== '443') return false
 
-  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase()
-  if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+  const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase()
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
     return false
   }
-  if (isIP(host)) return isProduction ? false : false
+  if (isIP(host)) return false
 
   if (isProduction) {
     return TRUSTED_WEB_PUSH_SUFFIXES.some((suffix) =>
@@ -81,6 +82,23 @@ export function isAllowedWebPushEndpoint(rawUrl, { isProduction = config.isProdu
     )
   }
   return true
+}
+
+function guardedPublicLookup(hostname, options, callback) {
+  const allRequested = Boolean(options?.all)
+  dns.lookup(hostname, { ...options, all: true }, (err, addresses) => {
+    if (err) {
+      callback(err)
+      return
+    }
+    const list = Array.isArray(addresses) ? addresses : []
+    if (!list.length || list.some((entry) => !isPublicAddress(entry.address))) {
+      callback(new Error('web_push_private_address'))
+      return
+    }
+    if (allRequested) callback(null, list)
+    else callback(null, list[0].address, list[0].family)
+  })
 }
 
 function sendBoundedHttpsRequest({ endpoint, headers, method, body }, { timeoutMs = 5000, maxResponseBytes = 16_384 } = {}) {
@@ -102,12 +120,13 @@ function sendBoundedHttpsRequest({ endpoint, headers, method, body }, { timeoutM
 
     req = https.request(
       {
-        hostname: target.hostname.replace(/^\[|\]$/g, ''),
+        hostname: target.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, ''),
         port: target.port || 443,
         path: `${target.pathname}${target.search}`,
         method,
         headers,
         timeout: timeoutMs,
+        lookup: guardedPublicLookup,
       },
       (res) => {
         const chunks = []

@@ -144,12 +144,13 @@ export class PostgresRateLimitStore {
     const base = Math.max(0, result.current - reserved)
     // پنجره از قبل پر است: تا پایان پنجره بدون نوشتن دوباره در DB رد می‌شود.
     const overLimit = base >= limit
+    const settledAt = Date.now()
     this.blocks.set(bucketKey, {
       base,
       reserved: overLimit ? Number.MAX_SAFE_INTEGER : reserved,
       used: 0,
-      resetAt: now + result.ttl,
+      resetAt: settledAt + Math.max(1, result.ttl),
     })
-    this.prune(now)
+    this.prune(settledAt)
   }
 }

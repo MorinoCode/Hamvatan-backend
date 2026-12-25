@@ -54,51 +54,55 @@ export async function findCategoryLabel(kind, slug) {
 const MAX_ACTIVE_ALERTS_PER_EMAIL = 20
 
 export async function createSavedAlert({ email, kind, categorySlug = null, q = null }) {
-  const { rows: existing } = await query(
-    `SELECT public_token
-       FROM saved_search_alerts
-      WHERE email = $1 AND kind = $2
-        AND coalesce(category_slug, '') = coalesce($3, '')
-        AND coalesce(q, '') = coalesce($4, '')
-        AND status = 'active'
-      LIMIT 1`,
-    [email, kind, categorySlug, q],
-  )
-  if (existing[0]) return { created: false, token: existing[0].public_token }
+  return withTransaction(async (client) => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('saved_alert:' || $1))", [email])
 
-  const { rows: countRows } = await query(
-    `SELECT count(*)::int AS active_count
-       FROM saved_search_alerts
-      WHERE email = $1 AND status = 'active'`,
-    [email],
-  )
-  if (Number(countRows[0]?.active_count ?? 0) >= MAX_ACTIVE_ALERTS_PER_EMAIL) {
-    return { created: false, token: null }
-  }
+    const { rows: existing } = await client.query(
+      `SELECT public_token
+         FROM saved_search_alerts
+        WHERE email = $1 AND kind = $2
+          AND coalesce(category_slug, '') = coalesce($3, '')
+          AND coalesce(q, '') = coalesce($4, '')
+          AND status = 'active'
+        LIMIT 1`,
+      [email, kind, categorySlug, q],
+    )
+    if (existing[0]) return { created: false, token: existing[0].public_token }
 
-  const { rows: inserted } = await query(
-    `INSERT INTO saved_search_alerts (email, kind, category_slug, q)
-     VALUES ($1, $2, $3, $4)
-     ON CONFLICT (email, kind, coalesce(category_slug, ''), coalesce(q, ''))
-       WHERE status = 'active'
-       DO NOTHING
-     RETURNING public_token`,
-    [email, kind, categorySlug, q],
-  )
+    const { rows: countRows } = await client.query(
+      `SELECT count(*)::int AS active_count
+         FROM saved_search_alerts
+        WHERE email = $1 AND status = 'active'`,
+      [email],
+    )
+    if (Number(countRows[0]?.active_count ?? 0) >= MAX_ACTIVE_ALERTS_PER_EMAIL) {
+      return { created: false, token: null }
+    }
 
-  if (inserted[0]) return { created: true, token: inserted[0].public_token }
+    const { rows: inserted } = await client.query(
+      `INSERT INTO saved_search_alerts (email, kind, category_slug, q)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (email, kind, coalesce(category_slug, ''), coalesce(q, ''))
+         WHERE status = 'active'
+         DO NOTHING
+       RETURNING public_token`,
+      [email, kind, categorySlug, q],
+    )
 
-  const { rows: raced } = await query(
-    `SELECT public_token
-       FROM saved_search_alerts
-      WHERE email = $1 AND kind = $2
-        AND coalesce(category_slug, '') = coalesce($3, '')
-        AND coalesce(q, '') = coalesce($4, '')
-        AND status = 'active'
-      LIMIT 1`,
-    [email, kind, categorySlug, q],
-  )
-  return { created: false, token: raced[0]?.public_token ?? null }
+    if (inserted[0]) return { created: true, token: inserted[0].public_token }
+
+    const { rows: raced } = await client.query(
+      `SELECT public_token
+         FROM saved_search_alerts
+        WHERE email = $1 AND kind = $2
+          AND coalesce(category_slug, '') = coalesce($3, '')
+          AND coalesce(q, '') = coalesce($4, '')
+          AND status = 'active'
+        LIMIT 1`,
+      [email, kind, categorySlug, q],
+    )
+    return { created: false, token: raced[0]?.public_token ?? null }
+  })
 }
 
 /** ایمیل خوش‌آمد/تأیید بلافاصله پس از ثبت (لینک مدیریت و لغو را می‌دهد). */

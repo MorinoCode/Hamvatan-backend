@@ -31,10 +31,13 @@ function assertEntry(entry) {
   }
 
   if (prefix !== undefined) {
-    const bits = Number(prefix)
     const max = family === 6 ? 128 : 32
-    if (!Number.isInteger(bits) || bits < 0 || bits > max) {
-      throw new Error(`TRUST_PROXY نامعتبر است: پیشوند «${prefix}» در «${entry}» باید بین ۰ و ${max} باشد.`)
+    if (!/^\d+$/.test(prefix)) {
+      throw new Error(`TRUST_PROXY نامعتبر است: پیشوند «${prefix}» در «${entry}» باید عددی بین ۱ و ${max} باشد.`)
+    }
+    const bits = Number(prefix)
+    if (!Number.isInteger(bits) || bits < 1 || bits > max) {
+      throw new Error(`TRUST_PROXY نامعتبر است: پیشوند «${prefix}» در «${entry}» باید بین ۱ و ${max} باشد.`)
     }
   }
 

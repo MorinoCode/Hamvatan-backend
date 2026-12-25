@@ -20,7 +20,17 @@ const PASSWORD = 'RoutesEdge1234'
 
 let app
 let adminCookie
+let adminCsrf
 const uploaded = []
+
+async function csrfFor(cookieHeader) {
+  const me = await app.inject({
+    method: 'GET',
+    url: '/api/auth/me',
+    headers: { origin: ORIGIN, cookie: cookieHeader },
+  })
+  return me.cookies.find((item) => item.name === 'tillsamans_csrf')?.value
+}
 
 async function loginAdmin() {
   const signup = await app.inject({
@@ -53,7 +63,8 @@ async function upload(url, buffer, options) {
     url,
     headers: {
       origin: ORIGIN,
-      cookie: adminCookie,
+      cookie: `${adminCookie}; tillsamans_csrf=${adminCsrf}`,
+      'x-csrf-token': adminCsrf,
       'content-type': `multipart/form-data; boundary=${form.boundary}`,
     },
     payload: form.body,
@@ -63,6 +74,7 @@ async function upload(url, buffer, options) {
 before(async () => {
   app = await buildApp({ logger: false })
   adminCookie = await loginAdmin()
+  adminCsrf = await csrfFor(adminCookie)
 })
 
 after(async () => {
@@ -83,7 +95,12 @@ test('image upload reports 415, missing field, empty, invalid and oversized inpu
   const plain = await app.inject({
     method: 'POST',
     url: '/api/admin/ad-images',
-    headers: { origin: ORIGIN, cookie: adminCookie, 'content-type': 'application/json' },
+    headers: {
+      origin: ORIGIN,
+      cookie: `${adminCookie}; tillsamans_csrf=${adminCsrf}`,
+      'x-csrf-token': adminCsrf,
+      'content-type': 'application/json',
+    },
     payload: '{}',
   })
   assert.equal(plain.statusCode, 415)
@@ -126,7 +143,8 @@ test('a malformed multipart body is rejected without creating a file', async () 
     url: '/api/admin/ad-images',
     headers: {
       origin: ORIGIN,
-      cookie: adminCookie,
+      cookie: `${adminCookie}; tillsamans_csrf=${adminCsrf}`,
+      'x-csrf-token': adminCsrf,
       'content-type': 'multipart/form-data; boundary=does-not-match',
     },
     payload: 'this is not a multipart body',
@@ -152,7 +170,8 @@ test('too many multipart parts hit the parts limit', async () => {
     url: '/api/admin/ad-images',
     headers: {
       origin: ORIGIN,
-      cookie: adminCookie,
+      cookie: `${adminCookie}; tillsamans_csrf=${adminCsrf}`,
+      'x-csrf-token': adminCsrf,
       'content-type': `multipart/form-data; boundary=${boundary}`,
     },
     payload: body,

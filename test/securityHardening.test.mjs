@@ -10,6 +10,13 @@ import { isPublicAddress } from '../src/lib/ingestImage.js'
 import { detectImage } from '../src/lib/imageFile.js'
 import { enqueuePushEvent } from '../src/lib/pushEvents.js'
 import { isAllowedWebPushEndpoint } from '../src/lib/pushTransport.js'
+import { recordAudit } from '../src/lib/audit.js'
+import { registerLoginFailure } from '../src/lib/loginThrottle.js'
+import { metricsTokenMatches, recordSecurityEvent, resetMetrics, securityBurstsInWindow } from '../src/lib/metrics.js'
+import { SENSITIVE_TEMPLATES } from '../src/lib/outbox.js'
+import { normalizeAddressForRateLimit } from '../src/lib/rateLimitKey.js'
+import { redactSecrets } from '../src/lib/secrets.js'
+import { parseTrustProxy } from '../src/lib/trustProxy.js'
 
 const ORIGIN = 'http://localhost:5173'
 const runId = randomUUID().slice(0, 8)
@@ -176,4 +183,92 @@ test('PATCH /admin/team/:id rejects promoting user with unverified email', async
     await query('DELETE FROM user_sessions WHERE user_id = $1', [rows[0].id])
     await query('DELETE FROM users WHERE id = $1', [rows[0].id])
   }
+})
+
+test('lifecycle s007/s011/s014/s017 hardening checks', () => {
+  // s007: timing-safe token comparison & header redaction
+  assert.equal(metricsTokenMatches('short', 'a-much-longer-token'), false)
+  assert.equal(metricsTokenMatches('exact-token', 'exact-token'), true)
+  assert.equal(redactSecrets('x-metrics-token: supersecretvalue'), 'x-metrics-token: [redacted]')
+
+  // s011: trailing-dot localhost & IP literals blocked even outside prod
+  assert.equal(isAllowedWebPushEndpoint('https://localhost./push', { isProduction: false }), false)
+  assert.equal(isAllowedWebPushEndpoint('https://sub.localhost/push', { isProduction: false }), false)
+  assert.equal(isAllowedWebPushEndpoint('https://127.0.0.1/push', { isProduction: false }), false)
+
+  // s014: trustProxy rejects wildcard /0 and empty prefix
+  assert.throws(() => parseTrustProxy('0.0.0.0/0'))
+  assert.throws(() => parseTrustProxy('::/0'))
+  assert.throws(() => parseTrustProxy('127.0.0.1/'))
+
+  // s014: hex IPv4-mapped IPv6 maps to dotted IPv4 consistently
+  assert.equal(normalizeAddressForRateLimit('::ffff:c000:0280'), '192.0.2.128')
+
+  // s014: 500+ unique IPs cannot blind security burst alerts
+  resetMetrics()
+  for (let i = 0; i < 520; i += 1) {
+    recordSecurityEvent({ ipHash: `noise-${i}`, statusCode: 401 })
+  }
+  for (let i = 0; i < 5; i += 1) {
+    recordSecurityEvent({ ipHash: 'attacker-ip', statusCode: 401 })
+  }
+  const bursts = securityBurstsInWindow()
+  assert.ok(bursts.some((entry) => entry.ipHash === 'attacker-ip' && entry.count === 5))
+
+  // s017: manage_link is treated as a sensitive template for terminal payload scrubbing
+  assert.ok(SENSITIVE_TEMPLATES.includes('manage_link'))
+})
+
+test('lifecycle s013: registerLoginFailure does not overflow int32 at high failure counts', async () => {
+  const email = `overflow-${runId}@example.test`
+  const key = randomBytes(32).toString('hex')
+  await query(
+    `INSERT INTO login_throttles (email_hash, failures, locked_until, first_failure_at, updated_at)
+     VALUES ($1, 200, now() + interval '5 minutes', now(), now())`,
+    [key],
+  )
+  try {
+    const { rows } = await query(
+      `INSERT INTO login_throttles (email_hash, failures, locked_until, first_failure_at, updated_at)
+       VALUES ($1, 1, NULL, now(), now())
+       ON CONFLICT (email_hash) DO UPDATE
+          SET failures = login_throttles.failures + 1,
+              locked_until = now() + make_interval(
+                mins => LEAST(
+                  120::double precision,
+                  15::double precision * power(2::double precision, LEAST(31, GREATEST(0, (login_throttles.failures - 5) / 5)))
+                )::int
+              ),
+              updated_at = now()
+       RETURNING failures, locked_until`,
+      [key],
+    )
+    assert.equal(rows[0].failures, 201)
+    assert.ok(rows[0].locked_until)
+    const outcome = await registerLoginFailure({ email })
+    assert.equal(outcome.failures, 1)
+  } finally {
+    await query('DELETE FROM login_throttles WHERE email_hash = $1', [key])
+  }
+})
+
+test('lifecycle s019/s020: recordAudit redacts secrets and /health/ready sends no-store + Vary', async () => {
+  const entityId = `audit-redact-${runId}`
+  await recordAudit({
+    request: { authUser: { id: adminId }, ip: '127.0.0.1', headers: { 'user-agent': 'test' } },
+    action: 'test.redact',
+    entityType: 'test',
+    entityId,
+    after: { password: 'secret', apiKey: 'hvi_abc', nested: { manageSecret: 'xyz', ok: 'kept' } },
+  })
+  const { rows } = await query('SELECT after_data FROM admin_audit_log WHERE entity_id = $1 LIMIT 1', [entityId])
+  assert.equal(rows[0].after_data.password, '[redacted]')
+  assert.equal(rows[0].after_data.apiKey, '[redacted]')
+  assert.equal(rows[0].after_data.nested.manageSecret, '[redacted]')
+  assert.equal(rows[0].after_data.nested.ok, 'kept')
+  await query('DELETE FROM admin_audit_log WHERE entity_id = $1', [entityId])
+
+  const ready = await app.inject({ method: 'GET', url: '/api/health/ready' })
+  assert.match(String(ready.headers['cache-control'] ?? ''), /no-store/)
+  assert.match(String(ready.headers['vary'] ?? ''), /X-Metrics-Token/i)
 })

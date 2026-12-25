@@ -3,6 +3,7 @@
 
 const DATABASE_URL_PATTERN = /(postgres(?:ql)?:\/\/[^:\s/@]*:)([^@\s]+)(@)/gi
 const BEARER_PATTERN = /(\bBearer\s+)[A-Za-z0-9._~+/=-]+/gi
+const METRICS_HEADER_PATTERN = /(\bx-metrics-token["']?\s*[:=]\s*["']?)[A-Za-z0-9._~+/=-]+/gi
 const QUERY_SECRET_PATTERN =
   /([?&](?:[a-z0-9_.-]*(?:token|key|secret|password|sig(?:nature)?)|code)=)[^&\s#]+/gi
 const STATUS_TOKEN_PATTERN = /(\/status\/(?:(?:job|classified)\/)?|\/ad-reports\/|\/alerts\/)[^/?#\s]+/gi
@@ -20,6 +21,7 @@ export function redactDatabaseUrl(value) {
 export function redactSecrets(value) {
   return redactDatabaseUrl(value)
     .replace(BEARER_PATTERN, '$1[redacted]')
+    .replace(METRICS_HEADER_PATTERN, '$1[redacted]')
     .replace(QUERY_SECRET_PATTERN, '$1[redacted]')
     .replace(STATUS_TOKEN_PATTERN, '$1[token]')
 }

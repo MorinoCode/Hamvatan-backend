@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ipRateLimitKey } from '../lib/rateLimitKey.js'
 import { config } from '../config.js'
 import { query } from '../db/pool.js'
 import { HttpError } from '../lib/httpError.js'
@@ -138,7 +139,7 @@ export async function adRequestsRoutes(app) {
     '/',
     {
       // ارسال عمومی است؛ سقف پایین جلوی اسپم صف بازبینی را می‌گیرد.
-      config: { rateLimit: { max: 10, timeWindow: '10 minutes' } },
+      config: { rateLimit: { max: 10, timeWindow: '10 minutes', keyGenerator: ipRateLimitKey } },
     },
     async (request, reply) => {
       const data = parseBody(adRequestSchema, request.body)
@@ -160,6 +161,8 @@ export async function adRequestsRoutes(app) {
           if (formatError) throw unprocessable({ type: formatError })
           assertCreativeConsistent(data, { requireContent: true })
         }
+      } else if (data.type || data.imageUrl) {
+        assertCreativeConsistent(data, { requireContent: false })
       }
 
       // درخواست تکراری: همان تماس (ایمیل یا تلفن) برای همان جایگاه در ۲۴ ساعت
@@ -224,7 +227,10 @@ export async function adRequestsRoutes(app) {
 
   // پیگیری عمومی با توکن غیرقابل‌حدس؛ هیچ ایمیل/یادداشت داخلی برنمی‌گردد.
   // سقف نرخ مخصوص همین مسیر: توکن bearer است و نباید قابل شمارش باشد.
-  app.get('/status/:token', { config: { rateLimit: config.adRequests.statusRateLimit } }, async (request) => {
+  app.get(
+    '/status/:token',
+    { config: { rateLimit: { ...config.adRequests.statusRateLimit, keyGenerator: ipRateLimitKey } } },
+    async (request) => {
     const token = String(request.params.token)
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(token)) {
       throw new HttpError(404, 'این درخواست پیدا نشد', { code: 'not_found' })

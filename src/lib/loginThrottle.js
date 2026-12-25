@@ -109,18 +109,21 @@ export async function registerLoginFailure({
                 COALESCE(login_throttles.locked_until, now()),
                 now() + make_interval(
                   mins => LEAST(
-                    $5::int,
-                    ($4::int * power(
-                      2,
-                      GREATEST(
-                        0,
-                        ((CASE
-                            WHEN login_throttles.updated_at < now() - ($2)::interval THEN 1
-                            ELSE login_throttles.failures + 1
-                          END) - $3) / $3
+                    $5::double precision,
+                    $4::double precision * power(
+                      2::double precision,
+                      LEAST(
+                        31,
+                        GREATEST(
+                          0,
+                          ((CASE
+                              WHEN login_throttles.updated_at < now() - ($2)::interval THEN 1
+                              ELSE login_throttles.failures + 1
+                            END) - $3) / $3
+                        )
                       )
-                    ))::int
-                  )
+                    )
+                  )::int
                 )
               )
             END,

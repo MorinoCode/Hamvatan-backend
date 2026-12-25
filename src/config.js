@@ -295,7 +295,7 @@ export const config = {
   // متریک: خروجی Prometheus فقط با توکن (خالی = مسیر خاموش) و آستانه‌های هشدار
   // برای موج ۴۲۹ و تأخیر. پنجره‌ی هشدار ۴۲۹/min است.
   metrics: {
-    token: process.env.METRICS_TOKEN ?? '',
+    token: process.env.METRICS_TOKEN?.trim() ?? '',
     windowMinutes: Math.max(1, int(process.env.METRICS_WINDOW_MINUTES, 5)),
     rateLimitAlertPerWindow: int(process.env.METRICS_RATE_LIMIT_ALERT_PER_WINDOW, 200),
     latencyAlertMs: int(process.env.METRICS_LATENCY_ALERT_MS, 1000),

@@ -50,10 +50,15 @@ export async function promoteAdWaitlist({
                     AND c3.starts_at < $3::timestamptz
                     AND c3.ends_at > $2::timestamptz) AS booked
            FROM ad_placements p
-          WHERE p.id = $1`,
-        [row.placement_id, row.starts_at, row.ends_at],
+           JOIN ad_creatives cr ON cr.id = $4 AND cr.is_active AND cr.deleted_at IS NULL
+           JOIN ad_campaigns cp ON cp.id = cr.campaign_id
+                               AND cp.status = 'active'
+                               AND cp.starts_at <= now()
+                               AND cp.ends_at > now()
+          WHERE p.id = $1 AND p.is_active`,
+        [row.placement_id, row.starts_at, row.ends_at, row.creative_id],
       )
-      // placement با همین id هست و aggregateها همیشه مقدار دارند.
+      if (!usage[0]) return false
       const maxItems = Number(usage[0].max_items)
       const booked = Number(usage[0].booked)
       if (!maxItems || booked >= maxItems) return false

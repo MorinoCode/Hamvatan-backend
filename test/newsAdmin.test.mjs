@@ -19,6 +19,7 @@ const SLUG_PREFIX = `news-test-${runId}`
 
 let app
 let adminCookie
+let adminCsrf
 let moderatorCookie
 let memberCookie
 const createdIds = []
@@ -90,6 +91,12 @@ async function createNews(overrides = {}) {
 before(async () => {
   app = await buildApp({ logger: false })
   adminCookie = await signup(ADMIN_EMAIL, 'مدیر خبر آزمون', 'admin')
+  const me = await app.inject({
+    method: 'GET',
+    url: '/api/auth/me',
+    headers: { origin: ORIGIN, cookie: adminCookie },
+  })
+  adminCsrf = me.cookies.find((item) => item.name === 'tillsamans_csrf')?.value
   moderatorCookie = await signup(MODERATOR_EMAIL, 'ناظر خبر آزمون', 'moderator')
   memberCookie = await signup(MEMBER_EMAIL, 'کاربر خبر آزمون', 'member')
 })
@@ -433,7 +440,8 @@ async function uploadImage(url, buffer) {
     url,
     headers: {
       origin: ORIGIN,
-      cookie: adminCookie,
+      cookie: `${adminCookie}; tillsamans_csrf=${adminCsrf}`,
+      'x-csrf-token': adminCsrf,
       'content-type': `multipart/form-data; boundary=${boundary}`,
     },
     remoteAddress: '203.0.113.122',

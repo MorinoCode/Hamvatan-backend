@@ -149,6 +149,7 @@ async function takeDownTarget(client, { targetType, targetId, note, reviewedBy, 
             review_note = $2,
             reviewed_at = now(),
             reviewed_by = $3,
+            version = version + 1,
             updated_at = now()
       WHERE id = $1::bigint AND status = 'active'
       RETURNING slug, title, contact_email, public_token`,

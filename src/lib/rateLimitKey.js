@@ -69,10 +69,9 @@ export function normalizeAddressForRateLimit(ip, { prefixBits = DEFAULT_IPV6_PRE
   const raw = String(ip ?? '').trim()
   if (!raw) return 'unknown'
 
-  const mapped = raw.replace(/^::ffff:/i, '')
-  if (!isIPv6(mapped)) return mapped.toLowerCase()
+  if (!isIPv6(raw)) return raw.toLowerCase()
 
-  return maskedIpv6(mapped, prefixBits)
+  return maskedIpv6(raw, prefixBits)
 }
 
 /**

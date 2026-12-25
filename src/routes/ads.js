@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import { config } from '../config.js'
 import { query } from '../db/pool.js'
@@ -132,7 +132,7 @@ async function resolvePlacementId(creativeId, placementCode) {
         WHERE cp.creative_id = $1 AND p.code = $2 AND p.is_active`,
       [creativeId, placementCode],
     )
-    if (rows[0]) return rows[0].id
+    return rows[0]?.id ?? null
   }
 
   const { rows } = await query(
@@ -147,10 +147,12 @@ async function resolvePlacementId(creativeId, placementCode) {
   return rows[0]?.placement_id ?? null
 }
 
-/** کلید dedupe: یک بازدید (IP/64 + آگهی + جایگاه + نوع) در پنجره یکی حساب می‌شود. */
+const AD_DEDUPE_SECRET = process.env.AD_DEDUPE_SECRET?.trim() || randomBytes(32).toString('hex')
+
+/** کلید dedupe: یک بازدید (IP/64 + آگهی + جایگاه + نوع) با HMAC کلیددار تا IP قابل بازگشت نباشد. */
 function dedupeKey({ ip, creativeId, placementId, kind }) {
   const addr = normalizeAddressForRateLimit(ip)
-  return createHash('sha256')
+  return createHmac('sha256', AD_DEDUPE_SECRET)
     .update(`${addr}|${creativeId}|${placementId}|${kind}`)
     .digest('hex')
 }
@@ -226,20 +228,20 @@ async function recordAdEvent(request, kind) {
 
   const table = EVENT_TABLES[kind]
 
-  // سقف روزانه هر کمپین: مازاد ذخیره نمی‌شود ولی شمرده می‌شود تا ناهنجاری معلوم شود.
-  const dailyCap = config.ads.eventDailyCapPerCampaign
-  if (dailyCap > 0 && (await campaignEventsToday(creative.campaign_id)) >= dailyCap) {
-    await noteSuppressed(creative.campaign_id, 'capped')
-    return { ok: true, recorded: false, suppressed: 'daily_cap' }
-  }
-
-  // dedupe پنجره‌ای: ارسال تکراری همان بازدید، گزارش را باد نمی‌کند.
+  // dedupe پنجره‌ای پیش از count(*) روزانه تا اسپم تکراری بار شمارش نسازد.
   const fresh = await claimEventSlot(
     dedupeKey({ ip: request.ip, creativeId: creative.id, placementId, kind }),
   )
   if (!fresh) {
     await noteSuppressed(creative.campaign_id, 'deduped')
     return { ok: true, recorded: false, deduped: true }
+  }
+
+  // سقف روزانه هر کمپین: مازاد ذخیره نمی‌شود ولی شمرده می‌شود تا ناهنجاری معلوم شود.
+  const dailyCap = config.ads.eventDailyCapPerCampaign
+  if (dailyCap > 0 && (await campaignEventsToday(creative.campaign_id)) >= dailyCap) {
+    await noteSuppressed(creative.campaign_id, 'capped')
+    return { ok: true, recorded: false, suppressed: 'daily_cap' }
   }
 
   const values = [

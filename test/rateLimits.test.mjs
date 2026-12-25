@@ -23,6 +23,7 @@ const password = 'RateLimitPass123!'
 let app
 let memberCookie
 let uploadAdminCookie
+let uploadAdminCsrf
 let exportAdminCookie
 let reportAdminCookie
 
@@ -38,25 +39,27 @@ async function signup(email, ip) {
   return response.cookies.find((item) => item.name === 'tillsamans_sid')?.value
 }
 
-function call({ method = 'POST', url, cookie, ip }) {
+function call({ method = 'POST', url, cookie, csrf, ip }) {
   return app.inject({
     method,
     url,
-    headers: { origin: ORIGIN },
+    headers: { origin: ORIGIN, ...(csrf ? { 'x-csrf-token': csrf } : {}) },
     remoteAddress: ip,
-    ...(cookie ? { cookies: { tillsamans_sid: cookie } } : {}),
+    ...(cookie
+      ? { cookies: { tillsamans_sid: cookie, ...(csrf ? { tillsamans_csrf: csrf } : {}) } }
+      : {}),
   })
 }
 
 /** سقف مسیر را دقیقاً می‌سنجد: `limit` درخواست مجاز، درخواست بعدی ۴۲۹ بدون stack. */
-async function expectCeiling({ url, method, cookie, ip, limit, allowed }) {
+async function expectCeiling({ url, method, cookie, csrf, ip, limit, allowed }) {
   for (let attempt = 1; attempt <= limit; attempt += 1) {
-    const response = await call({ method, url, cookie, ip })
+    const response = await call({ method, url, cookie, csrf, ip })
     assert.notEqual(response.statusCode, 429, `درخواست ${attempt}/${limit} نبايد محدود شود`)
     assert.ok(allowed.includes(response.statusCode), `درخواست ${attempt}: ${response.statusCode} ${response.body}`)
   }
 
-  const limited = await call({ method, url, cookie, ip })
+  const limited = await call({ method, url, cookie, csrf, ip })
   assert.equal(limited.statusCode, 429, `درخواست ${limit + 1} بايد ۴۲۹ بگيرد`)
   const body = limited.json()
   assert.equal(body.code, 'rate_limited')
@@ -71,6 +74,13 @@ before(async () => {
   exportAdminCookie = await signup(exportAdminEmail, '198.51.100.13')
   reportAdminCookie = await signup(reportAdminEmail, '198.51.100.14')
   await query("UPDATE users SET role = 'admin' WHERE email = ANY($1::text[])", [adminEmails])
+  const me = await app.inject({
+    method: 'GET',
+    url: '/api/auth/me',
+    headers: { origin: ORIGIN },
+    cookies: { tillsamans_sid: uploadAdminCookie },
+  })
+  uploadAdminCsrf = me.cookies.find((item) => item.name === 'tillsamans_csrf')?.value
 })
 
 after(async () => {
@@ -125,6 +135,7 @@ test('admin image upload is capped by the configured panel limit', async () => {
   await expectCeiling({
     url: '/api/admin/ad-images',
     cookie: uploadAdminCookie,
+    csrf: uploadAdminCsrf,
     ip,
     limit,
     // بدون بدنه multipart، همان سقف شمرده می‌شود ولی پاسخ ۴۱۵ است.

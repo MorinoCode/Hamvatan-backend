@@ -525,7 +525,13 @@ export async function authRoutes(app) {
         throw tooManyAttempts(outcome.retryAfter)
       }
       if (outcome.status === 'invalid_code') {
-        await registerLoginFailure({ email: outcome.email }).catch(() => {})
+        const failure = await registerLoginFailure({ email: outcome.email }).catch(() => null)
+        if (failure?.lockedUntil && new Date(failure.lockedUntil).getTime() > Date.now()) {
+          throw tooManyAttempts(retryAfterSeconds(failure.lockedUntil))
+        }
+        if (failure?.delayMs) {
+          await new Promise((resolve) => setTimeout(resolve, failure.delayMs))
+        }
         throw new HttpError(401, 'کد ورود نادرست است', {
           code: 'invalid_code',
           fields: { code: 'کد را بررسی کنید', attemptsLeft: String(outcome.attemptsLeft) },
@@ -560,21 +566,29 @@ export async function authRoutes(app) {
     )
 
     const { rows } = await query(
-      'SELECT password_hash, totp_secret, totp_enabled_at FROM users WHERE id = $1',
+      'SELECT email, password_hash, totp_secret, totp_enabled_at FROM users WHERE id = $1',
       [request.authUser.id],
     )
     const user = rows[0]
     if (!user) throw new HttpError(401, 'حساب پیدا نشد', { code: 'unauthorized' })
+    const throttle = await readLoginThrottle({ email: user.email })
+    if (throttle.lockedUntil && new Date(throttle.lockedUntil).getTime() > Date.now()) {
+      throw tooManyAttempts(retryAfterSeconds(throttle.lockedUntil))
+    }
     if (!user.totp_secret || !user.totp_enabled_at) {
       throw new HttpError(409, 'ابتدا ورود دومرحله‌ای را فعال کنید', { code: 'setup_required' })
     }
 
     const passwordCheck = await verifyPassword(data.password, user.password_hash)
     if (!passwordCheck.ok) {
+      const failure = await registerLoginFailure({ email: user.email }).catch(() => null)
+      if (failure?.lockedUntil && new Date(failure.lockedUntil).getTime() > Date.now()) {
+        throw tooManyAttempts(retryAfterSeconds(failure.lockedUntil))
+      }
       throw new HttpError(401, 'رمز عبور درست نیست', { code: 'invalid_credentials' })
     }
 
-    await withTransaction(async (client) => {
+    const txOutcome = await withTransaction(async (client) => {
       const runQuery = (text, params) => client.query(text, params)
       const { rows: lockedRows } = await runQuery(
         'SELECT email, status, totp_secret, totp_enabled_at FROM users WHERE id = $1 FOR UPDATE',
@@ -593,7 +607,7 @@ export async function authRoutes(app) {
         code: data.code,
         runQuery,
       })
-      if (!validCode) throw new HttpError(401, 'کد تأیید نادرست است', { code: 'invalid_code' })
+      if (!validCode) return { status: 'invalid_code', email: locked.email }
 
       const { rowCount } = await runQuery(
         `UPDATE user_sessions
@@ -602,7 +616,17 @@ export async function authRoutes(app) {
         [request.sessionTokenHash, config.auth.stepUpMinutes],
       )
       if (!rowCount) throw new HttpError(401, 'نشست معتبر نیست', { code: 'unauthorized' })
+      return { status: 'ok', email: locked.email }
     })
+
+    if (txOutcome.status === 'invalid_code') {
+      const failure = await registerLoginFailure({ email: txOutcome.email }).catch(() => null)
+      if (failure?.lockedUntil && new Date(failure.lockedUntil).getTime() > Date.now()) {
+        throw tooManyAttempts(retryAfterSeconds(failure.lockedUntil))
+      }
+      throw new HttpError(401, 'کد تأیید نادرست است', { code: 'invalid_code' })
+    }
+    await clearLoginThrottle({ email: txOutcome.email }).catch(() => {})
 
     return { ok: true, stepUpMinutes: config.auth.stepUpMinutes }
   })
@@ -658,7 +682,7 @@ export async function authRoutes(app) {
     if (!request.authUser) throw new HttpError(401, 'برای این کار باید وارد شوید', { code: 'unauthorized' })
 
     const data = parseBody(z.object({ code: z.string().trim().regex(/^\d{6}$/) }), request.body)
-    const token = await withTransaction(async (client) => {
+    const outcome = await withTransaction(async (client) => {
       const runQuery = (text, params) => client.query(text, params)
       const { rows } = await runQuery(
         'SELECT email, status, totp_secret, totp_enabled_at FROM users WHERE id = $1 FOR UPDATE',
@@ -668,6 +692,10 @@ export async function authRoutes(app) {
       if (!user || user.status !== 'active') {
         throw new HttpError(401, 'حساب پیدا نشد', { code: 'unauthorized' })
       }
+      const throttle = await readLoginThrottle({ email: user.email })
+      if (throttle.lockedUntil && new Date(throttle.lockedUntil).getTime() > Date.now()) {
+        throw tooManyAttempts(retryAfterSeconds(throttle.lockedUntil))
+      }
       if (!user.totp_secret) {
         throw new HttpError(409, 'ابتدا تنظیمات ورود دومرحله‌ای را شروع کنید', { code: 'setup_required' })
       }
@@ -676,7 +704,7 @@ export async function authRoutes(app) {
       }
 
       const valid = verifyTotp(user.totp_secret, user.email, data.code)
-      if (valid === null) throw new HttpError(401, 'کد تأیید نادرست است', { code: 'invalid_code' })
+      if (valid === null) return { status: 'invalid_code', email: user.email }
 
       await runQuery(
         `UPDATE users SET totp_enabled_at = now(), totp_last_step = NULL, updated_at = now() WHERE id = $1`,
@@ -691,9 +719,17 @@ export async function authRoutes(app) {
         mfaVerified: true,
         runQuery,
       })
-      return issued.token
+      return { status: 'ok', email: user.email, token: issued.token }
     })
-    setSessionCookie(reply, token)
+    if (outcome.status === 'invalid_code') {
+      const failure = await registerLoginFailure({ email: outcome.email }).catch(() => null)
+      if (failure?.lockedUntil && new Date(failure.lockedUntil).getTime() > Date.now()) {
+        throw tooManyAttempts(retryAfterSeconds(failure.lockedUntil))
+      }
+      throw new HttpError(401, 'کد تأیید نادرست است', { code: 'invalid_code' })
+    }
+    await clearLoginThrottle({ email: outcome.email }).catch(() => {})
+    setSessionCookie(reply, outcome.token)
     return { ok: true }
   })
 
@@ -703,17 +739,27 @@ export async function authRoutes(app) {
     if (!request.authUser) throw new HttpError(401, 'برای این کار باید وارد شوید', { code: 'unauthorized' })
 
     const data = parseBody(z.object({ password: z.string().min(1).max(200), code: z.string().trim().min(6).max(20) }), request.body)
-    const { rows } = await query('SELECT password_hash, totp_secret FROM users WHERE id = $1', [request.authUser.id])
+    const { rows } = await query('SELECT email, password_hash, totp_secret FROM users WHERE id = $1', [request.authUser.id])
     const user = rows[0]
     if (!user) throw new HttpError(401, 'حساب پیدا نشد', { code: 'unauthorized' })
+    const throttle = await readLoginThrottle({ email: user.email })
+    if (throttle.lockedUntil && new Date(throttle.lockedUntil).getTime() > Date.now()) {
+      throw tooManyAttempts(retryAfterSeconds(throttle.lockedUntil))
+    }
 
     const passwordCheck = await verifyPassword(data.password, user.password_hash)
-    if (!passwordCheck.ok) throw new HttpError(401, 'رمز عبور درست نیست', { code: 'invalid_credentials' })
+    if (!passwordCheck.ok) {
+      const failure = await registerLoginFailure({ email: user.email }).catch(() => null)
+      if (failure?.lockedUntil && new Date(failure.lockedUntil).getTime() > Date.now()) {
+        throw tooManyAttempts(retryAfterSeconds(failure.lockedUntil))
+      }
+      throw new HttpError(401, 'رمز عبور درست نیست', { code: 'invalid_credentials' })
+    }
     if (!user.totp_secret) {
       throw new HttpError(409, 'ابتدا ورود دومرحله‌ای را فعال کنید', { code: 'setup_required' })
     }
 
-    const token = await withTransaction(async (client) => {
+    const outcome = await withTransaction(async (client) => {
       const runQuery = (text, params) => client.query(text, params)
       const { rows: lockedRows } = await runQuery(
         'SELECT email, status, totp_secret FROM users WHERE id = $1 FOR UPDATE',
@@ -732,7 +778,7 @@ export async function authRoutes(app) {
         code: data.code,
         runQuery,
       })
-      if (!validCode) throw new HttpError(401, 'کد تأیید نادرست است', { code: 'invalid_code' })
+      if (!validCode) return { status: 'invalid_code', email: locked.email }
 
       await runQuery(
         `UPDATE users SET totp_secret = NULL, totp_enabled_at = NULL, totp_last_step = NULL, updated_at = now() WHERE id = $1`,
@@ -748,9 +794,17 @@ export async function authRoutes(app) {
         mfaVerified: false,
         runQuery,
       })
-      return issued.token
+      return { status: 'ok', email: locked.email, token: issued.token }
     })
-    setSessionCookie(reply, token)
+    if (outcome.status === 'invalid_code') {
+      const failure = await registerLoginFailure({ email: outcome.email }).catch(() => null)
+      if (failure?.lockedUntil && new Date(failure.lockedUntil).getTime() > Date.now()) {
+        throw tooManyAttempts(retryAfterSeconds(failure.lockedUntil))
+      }
+      throw new HttpError(401, 'کد تأیید نادرست است', { code: 'invalid_code' })
+    }
+    await clearLoginThrottle({ email: outcome.email }).catch(() => {})
+    setSessionCookie(reply, outcome.token)
     return { ok: true }
   })
 

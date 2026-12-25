@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs'
 import { unlink } from 'node:fs/promises'
 import path from 'node:path'
 import test, { after, before } from 'node:test'
+import sharp from 'sharp'
 import { buildApp } from '../src/app.js'
 import { config } from '../src/config.js'
 import { closePool, query } from '../src/db/pool.js'
@@ -91,16 +92,8 @@ async function createUser(label, ip) {
   return (Array.isArray(raw) ? raw[0] : raw).split(';')[0]
 }
 
-function tinyPng(width, height) {
-  const buffer = Buffer.alloc(33)
-  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buffer, 0)
-  buffer.writeUInt32BE(13, 8)
-  buffer.write('IHDR', 12, 'ascii')
-  buffer.writeUInt32BE(width, 16)
-  buffer.writeUInt32BE(height, 20)
-  buffer[24] = 8
-  buffer[25] = 6
-  return buffer
+async function tinyPng(width, height) {
+  return sharp({ create: { width, height, channels: 3, background: '#336699' } }).png().toBuffer()
 }
 
 function multipartBody(image) {
@@ -236,7 +229,7 @@ test('an uploaded image is stored and attached to the classified ad', async () =
     url: '/api/ad-requests/images',
     headers: { origin: ORIGIN, 'content-type': `multipart/form-data; boundary=${BOUNDARY}` },
     remoteAddress: '203.0.113.63',
-    payload: multipartBody(tinyPng(800, 600)),
+    payload: multipartBody(await tinyPng(800, 600)),
   })
   assert.equal(upload.statusCode, 201, upload.body)
   const image = upload.json()

@@ -98,6 +98,7 @@ export async function buildApp({ logger = true, readinessProbe = collectReadines
                 'req.headers.authorization',
                 'req.headers["x-api-key"]',
                 'req.headers["x-ingest-key"]',
+                'req.headers["x-metrics-token"]',
                 'res.headers["set-cookie"]',
                 'req.body.password',
                 'req.body.confirmPassword',
@@ -334,7 +335,11 @@ export async function buildApp({ logger = true, readinessProbe = collectReadines
         const payload = await readHealthSnapshot()
         const code = payload.status === 'ok' ? 200 : 503
         const detailed = !config.isProduction || hasValidMetricsToken(request)
-        return reply.code(code).send(detailed ? payload : { status: payload.status })
+        return reply
+          .header('Cache-Control', 'no-store')
+          .header('Vary', 'Authorization, X-Metrics-Token')
+          .code(code)
+          .send(detailed ? payload : { status: payload.status })
       }
 
       api.get(
@@ -360,7 +365,11 @@ export async function buildApp({ logger = true, readinessProbe = collectReadines
             throw new HttpError(404, 'مسیر یافت نشد', { code: 'not_found' })
           }
           const report = sloProbe(await readHealthSnapshot())
-          return reply.code(report.status === 'ok' ? 200 : 503).send(report)
+          return reply
+            .header('Cache-Control', 'no-store')
+            .header('Vary', 'Authorization, X-Metrics-Token')
+            .code(report.status === 'ok' ? 200 : 503)
+            .send(report)
         },
       )
 

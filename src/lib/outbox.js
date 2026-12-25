@@ -35,6 +35,7 @@ export const SENSITIVE_TEMPLATES = [
   'email_verification',
   'saved_alert_welcome',
   'saved_alert',
+  'manage_link',
 ]
 
 function tokenUrl(path, token) {
@@ -348,9 +349,13 @@ export async function dispatchOutboxBatch({
       if (!rendered) {
         await client.query(
           `UPDATE notification_outbox
-              SET status = 'skipped', attempts = $2, last_error = 'unknown_template', updated_at = now()
+              SET status = 'skipped', attempts = $2, last_error = 'unknown_template', updated_at = now(),
+                  payload = CASE
+                    WHEN template = ANY($3::text[]) THEN '{}'::jsonb
+                    ELSE payload - 'token' - 'publicToken' - 'manageUrl'
+                  END
             WHERE id = $1`,
-          [row.id, attempts],
+          [row.id, attempts, SENSITIVE_TEMPLATES],
         )
         stats.skipped += 1
         continue
@@ -369,7 +374,7 @@ export async function dispatchOutboxBatch({
                   next_attempt_at = NULL, updated_at = now(),
                   payload = CASE
                     WHEN template = ANY($3::text[]) THEN '{}'::jsonb
-                    ELSE payload - 'token' - 'publicToken'
+                    ELSE payload - 'token' - 'publicToken' - 'manageUrl'
                   END
             WHERE id = $1`,
           [row.id, attempts, SENSITIVE_TEMPLATES],
@@ -381,9 +386,22 @@ export async function dispatchOutboxBatch({
         await client.query(
           `UPDATE notification_outbox
               SET status = $2, attempts = $3, last_error = $4, updated_at = now(),
-                  next_attempt_at = $5
+                  next_attempt_at = $5,
+                  payload = CASE
+                    WHEN $6::boolean AND template = ANY($7::text[]) THEN '{}'::jsonb
+                    WHEN $6::boolean THEN payload - 'token' - 'publicToken' - 'manageUrl'
+                    ELSE payload
+                  END
             WHERE id = $1`,
-          [row.id, terminal ? 'failed' : 'queued', attempts, sanitizeTransportError(error), terminal ? null : new Date(Date.now() + delayMs)],
+          [
+            row.id,
+            terminal ? 'failed' : 'queued',
+            attempts,
+            sanitizeTransportError(error),
+            terminal ? null : new Date(Date.now() + delayMs),
+            terminal,
+            SENSITIVE_TEMPLATES,
+          ],
         )
         if (terminal) stats.failed += 1
         else stats.retried += 1

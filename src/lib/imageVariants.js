@@ -69,12 +69,29 @@ export function planVariant(requestedWidth, naturalWidth) {
 
 const ENCODE_MAX_PIXELS = 4096 * 4096
 const MAX_CONCURRENT_VARIANTS = 4
+const MAX_VARIANT_WAITERS = 32
+const VARIANT_WAIT_TIMEOUT_MS = 10_000
 let activeVariantJobs = 0
 const variantWaiters = []
 
 async function withVariantSlot(task) {
   if (activeVariantJobs >= MAX_CONCURRENT_VARIANTS) {
-    await new Promise((resolve) => variantWaiters.push(resolve))
+    if (variantWaiters.length >= MAX_VARIANT_WAITERS) {
+      throw new Error('variant_queue_full')
+    }
+    await new Promise((resolve, reject) => {
+      let waiter
+      const timer = setTimeout(() => {
+        const index = variantWaiters.indexOf(waiter)
+        if (index >= 0) variantWaiters.splice(index, 1)
+        reject(new Error('variant_wait_timeout'))
+      }, VARIANT_WAIT_TIMEOUT_MS)
+      waiter = () => {
+        clearTimeout(timer)
+        resolve()
+      }
+      variantWaiters.push(waiter)
+    })
   }
   activeVariantJobs += 1
   try {
@@ -193,7 +210,7 @@ export async function writeEagerVariants(
       formats.map(async (format) => {
         const target = path.join(dir, variantFileName(fileName, size, format))
         try {
-          const data = await encode(buffer, size, format)
+          const data = await withVariantSlot(() => encode(buffer, size, format))
           await writeFile(target, data, { flag: 'wx' })
           return { width: size, format, bytes: data.length }
         } catch (error) {

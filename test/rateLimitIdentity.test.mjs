@@ -25,7 +25,19 @@ const password = 'RateLimitPass123!'
 
 let app
 let aliceCookie
+let aliceCsrf
 let bobCookie
+let bobCsrf
+
+async function csrfFor(cookie) {
+  const me = await app.inject({
+    method: 'GET',
+    url: '/api/auth/me',
+    headers: { origin: ORIGIN },
+    cookies: { tillsamans_sid: cookie },
+  })
+  return me.cookies.find((item) => item.name === 'tillsamans_csrf')?.value
+}
 
 async function signup(email, ip) {
   const response = await app.inject({
@@ -39,13 +51,13 @@ async function signup(email, ip) {
   return response.cookies.find((item) => item.name === 'tillsamans_sid')?.value
 }
 
-function upload(cookie, ip) {
+function upload(cookie, csrf, ip) {
   return app.inject({
     method: 'POST',
     url: '/api/admin/ad-images',
-    headers: { origin: ORIGIN },
+    headers: { origin: ORIGIN, 'x-csrf-token': csrf },
     remoteAddress: ip,
-    cookies: { tillsamans_sid: cookie },
+    cookies: { tillsamans_sid: cookie, tillsamans_csrf: csrf },
   })
 }
 
@@ -237,6 +249,8 @@ before(async () => {
   aliceCookie = await signup(aliceEmail, signupIp)
   bobCookie = await signup(bobEmail, signupIp)
   await query("UPDATE users SET role = 'admin' WHERE email = ANY($1::text[])", [[aliceEmail, bobEmail]])
+  aliceCsrf = await csrfFor(aliceCookie)
+  bobCsrf = await csrfFor(bobCookie)
 })
 
 after(async () => {
@@ -251,15 +265,15 @@ test('با شمارنده‌ی مشترک، دو مدیر پشت یک IP سهم�
   const limit = config.rateLimits.panelUpload.max
 
   for (let attempt = 1; attempt <= limit; attempt += 1) {
-    const response = await upload(aliceCookie, ip)
+    const response = await upload(aliceCookie, aliceCsrf, ip)
     assert.equal(response.statusCode, 415, `درخواست ${attempt}: ${response.body}`)
   }
-  const blocked = await upload(aliceCookie, ip)
+  const blocked = await upload(aliceCookie, aliceCsrf, ip)
   assert.equal(blocked.statusCode, 429)
   assert.equal(blocked.json().code, 'rate_limited')
 
   // همان IP، کاربر دیگر: سهمیه‌ی خودش را دارد (کلید = شناسه کاربر).
-  const bob = await upload(bobCookie, ip)
+  const bob = await upload(bobCookie, bobCsrf, ip)
   assert.equal(bob.statusCode, 415, bob.body)
 
   const { rows } = await query(

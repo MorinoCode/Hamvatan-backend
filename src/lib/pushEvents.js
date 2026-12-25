@@ -195,7 +195,15 @@ async function recordDeliveries(eventId, { sentIds, failedIds, deactivatedIds, l
          VALUES ($1, $2, 'sent') ON CONFLICT DO NOTHING RETURNING 1`,
         [eventId, subId],
       )
-      insertedSent += inserted.rowCount
+      if (inserted.rowCount > 0) {
+        insertedSent += inserted.rowCount
+        await client.query(
+          `UPDATE push_subscriptions
+              SET fail_count = 0, last_error = NULL, updated_at = now()
+            WHERE id = $1 AND fail_count > 0`,
+          [subId],
+        )
+      }
     }
     for (const subId of deactivated) {
       const inserted = await client.query(
@@ -257,9 +265,12 @@ async function recordDeliveries(eventId, { sentIds, failedIds, deactivatedIds, l
 /**
  * پردازش رویدادهای صف پوش نوتیفیکیشن به‌صورت بچ‌های کنترل‌شده.
  */
+const MAX_EVENT_ATTEMPTS = 5
+
 export async function dispatchPushEventsBatch({
   transport = createPushTransport(),
   batchSize = config.push.batchSize,
+  maxBatches = Infinity,
   logger = console,
 } = {}) {
   const workerId = randomUUID()
@@ -270,6 +281,7 @@ export async function dispatchPushEventsBatch({
          SELECT id FROM push_events
           WHERE status IN ('queued', 'processing')
             AND (locked_until IS NULL OR locked_until < now())
+            AND (next_retry_at IS NULL OR next_retry_at <= now())
           ORDER BY created_at ASC, id ASC
           LIMIT 5
           FOR UPDATE SKIP LOCKED
@@ -294,9 +306,23 @@ export async function dispatchPushEventsBatch({
   for (const event of claimedEvents) {
     eventsProcessed += 1
     let done = false
+    let batchesRun = 0
 
     try {
       while (!done) {
+        if (batchesRun >= maxBatches) {
+          await query(
+            `UPDATE push_events
+                SET status = 'queued',
+                    locked_by = NULL,
+                    locked_until = NULL,
+                    updated_at = now()
+              WHERE id = $1 AND locked_by = $2`,
+            [event.id, workerId],
+          )
+          break
+        }
+        batchesRun += 1
         const deliveries = await findMatchingSubscriptions(event, {
           limit: batchSize,
           platforms: enabledPlatforms,
@@ -354,14 +380,27 @@ export async function dispatchPushEventsBatch({
         }
       }
     } catch (err) {
+      const nextAttempt = Number(event.attempt_count ?? 0) + 1
+      const terminal = nextAttempt >= MAX_EVENT_ATTEMPTS
+      const backoffSeconds = Math.min(3600, 30 * 2 ** Math.min(6, nextAttempt - 1))
       await query(
         `UPDATE push_events
-            SET locked_by = NULL,
+            SET status = CASE WHEN $4::boolean THEN 'failed' ELSE 'queued' END,
+                attempt_count = $5,
+                next_retry_at = CASE WHEN $4::boolean THEN NULL ELSE now() + ($6 * interval '1 second') END,
+                locked_by = NULL,
                 locked_until = NULL,
                 last_error = $2,
                 updated_at = now()
           WHERE id = $1 AND locked_by = $3`,
-        [event.id, String(err?.message ?? 'dispatch_failed').slice(0, 300), workerId],
+        [
+          event.id,
+          String(err?.message ?? 'dispatch_failed').slice(0, 300),
+          workerId,
+          terminal,
+          nextAttempt,
+          backoffSeconds,
+        ],
       ).catch(() => {})
       throw err
     }

@@ -18,6 +18,19 @@ import { createHash } from 'node:crypto'
 // - مقایسه‌ی If-None-Match ضعیف است (RFC 9110 §13.1.2): `W/"x"` و `"x"` یکی‌اند.
 
 const CONDITIONAL_METHODS = new Set(['GET', 'HEAD'])
+const SENSITIVE_URL_PREFIXES = [
+  '/api/auth',
+  '/api/ad-reports',
+  '/api/alerts',
+  '/api/ad-requests/status',
+  '/api/health',
+  '/api/metrics',
+]
+
+function isSensitiveUrl(rawUrl) {
+  const clean = String(rawUrl ?? '').split('?')[0]
+  return SENSITIVE_URL_PREFIXES.some((prefix) => clean.startsWith(prefix))
+}
 
 function cacheControlOf(reply) {
   const value = reply.getHeader?.('cache-control')
@@ -52,6 +65,7 @@ export function addConditionalGetHook(app) {
     if (typeof payload !== 'string' && !Buffer.isBuffer(payload)) return payload
     // مسیرها هیچ‌وقت خودشان ETag نمی‌گذارند؛ این هوک تنها نویسندهٔ آن است.
     if (request.authUser) return payload
+    if (isSensitiveUrl(request.url)) return payload
     if (cacheControlOf(reply).includes('no-store')) return payload
 
     const etag = etagFor(payload)

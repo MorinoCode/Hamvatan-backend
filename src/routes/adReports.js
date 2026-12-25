@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
+import { ipRateLimitKey } from '../lib/rateLimitKey.js'
 import { config } from '../config.js'
 import { query } from '../db/pool.js'
 import { HttpError } from '../lib/httpError.js'
@@ -73,7 +74,7 @@ export async function adReportsRoutes(app) {
 
   app.get(
     '/:token',
-    { config: { rateLimit: config.rateLimits.adReport } },
+    { config: { rateLimit: { ...config.rateLimits.adReport, keyGenerator: ipRateLimitKey } } },
     async (request, reply) => {
       const { token } = parseQuery(paramsSchema, {
         token: pickString(request.params.token),
@@ -87,6 +88,7 @@ export async function adReportsRoutes(app) {
            JOIN advertisers a ON a.id = cp.advertiser_id
           WHERE l.token_hash = $1
             AND l.revoked_at IS NULL
+            AND cp.status IN ('active', 'paused', 'finished')
           LIMIT 1`,
         [sha256(token)],
       )
@@ -139,7 +141,10 @@ export async function adReportsRoutes(app) {
 
       // مرورگر صفحه خوانا می‌گیرد؛ درخواست‌های داده (یا Accept نامشخص) JSON.
       if (String(request.headers.accept ?? '').includes('text/html')) {
-        return reply.type('text/html; charset=utf-8').send(renderReportPage(payload))
+        return reply
+          .header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'")
+          .type('text/html; charset=utf-8')
+          .send(renderReportPage(payload))
       }
       return payload
     },

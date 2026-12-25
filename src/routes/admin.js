@@ -2843,8 +2843,9 @@ export async function adminRoutes(app) {
     },
     async (request, reply) => {
       const id = parseId(request.params.id)
-      const days = z.coerce.number().int().min(1).max(366).default(30).parse(
-        request.body?.days ?? 30,
+      const { days } = parseBody(
+        z.object({ days: z.coerce.number().int().min(1).max(366).default(30) }),
+        request.body ?? {},
       )
       const { rows } = await query('SELECT id FROM ad_campaigns WHERE id = $1', [id])
       if (!rows[0]) throw new HttpError(404, 'این کمپین پیدا نشد', { code: 'not_found' })
@@ -2875,7 +2876,13 @@ export async function adminRoutes(app) {
     },
   )
 
-  app.delete('/campaigns/report-links/:id', { preHandler: requireStepUp() }, async (request) => {
+  app.delete(
+    '/campaigns/report-links/:id',
+    {
+      preHandler: requireStepUp(),
+      config: { rateLimit: { max: 20, timeWindow: '10 minutes' } },
+    },
+    async (request) => {
     const id = parseId(request.params.id)
     const { rows } = await query(
       `UPDATE ad_report_links
@@ -5379,7 +5386,7 @@ export async function adminRoutes(app) {
         },
       )
 
-      const dispatch = await dispatchPushEventsBatch({ logger: request.log })
+      const dispatch = await dispatchPushEventsBatch({ logger: request.log, maxBatches: 2 })
       await recordAudit({
         request,
         action: 'push.broadcast',

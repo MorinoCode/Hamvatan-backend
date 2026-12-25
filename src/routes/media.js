@@ -2,11 +2,13 @@ import { createReadStream } from 'node:fs'
 import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
+import sharp from 'sharp'
 import { config } from '../config.js'
 import { requireRole } from '../lib/authGuard.js'
-import { csrfTokenIsValid, isBrowserRequest } from '../lib/csrf.js'
+import { csrfTokenIsValid } from '../lib/csrf.js'
 import { detectImage, IMAGE_CONTENT_TYPES } from '../lib/imageFile.js'
 import { HttpError } from '../lib/httpError.js'
+import { ipRateLimitKey } from '../lib/rateLimitKey.js'
 import {
   ensureVariant,
   VARIANT_CONTENT_TYPES,
@@ -88,25 +90,52 @@ async function handleImageUpload(request, reply, publicPath, { minWidth = 0 } = 
     )
   }
 
+  // بازرمزگذاری کامل تصویر با sharp و حذف متادیتا تا فایل‌های polyglot یا بدنهٔ
+  // آسیب‌دیده ذخیره و سرو نشوند.
+  let sanitizedBuffer
+  let sanitizedWidth = image.width
+  let sanitizedHeight = image.height
+  try {
+    const pipeline = sharp(buffer, { failOn: 'error', limitInputPixels: maxDimension * maxDimension }).rotate()
+    if (image.ext === 'png') pipeline.png()
+    else if (image.ext === 'jpg') pipeline.jpeg({ quality: 90 })
+    else pipeline.webp({ quality: 88 })
+    const encoded = await pipeline.toBuffer({ resolveWithObject: true })
+    sanitizedBuffer = encoded.data
+    sanitizedWidth = encoded.info.width || image.width
+    sanitizedHeight = encoded.info.height || image.height
+  } catch {
+    throw uploadError('invalid_image', 'فایل باید تصویر معتبر PNG، JPEG یا WebP باشد')
+  }
+
+  if (sanitizedWidth > maxDimension || sanitizedHeight > maxDimension) {
+    throw uploadError(
+      'image_too_large',
+      `ابعاد تصویر باید حداکثر ${maxDimension}×${maxDimension} پیکسل باشد (این تصویر ${sanitizedWidth}×${sanitizedHeight} است)`,
+    )
+  }
+
+  if (minWidth && sanitizedWidth < minWidth) {
+    throw uploadError(
+      'image_too_small',
+      `عرض تصویر کاور باید حداقل ${minWidth} پیکسل باشد (این تصویر ${sanitizedWidth}×${sanitizedHeight} است)`,
+    )
+  }
+
   const filename = `${randomUUID()}.${image.ext}`
   await mkdir(config.uploads.dir, { recursive: true })
-  await writeFile(path.join(config.uploads.dir, filename), buffer, { flag: 'wx' })
+  await writeFile(path.join(config.uploads.dir, filename), sanitizedBuffer, { flag: 'wx' })
 
-  // نسخه‌های WebP و AVIF همان‌جا ساخته می‌شوند تا اولین بازدید کاربر (و خزنده)
-  // منتظر رمزگذاری نماند؛ کاور خبر همان کاندید AVIF را preload می‌کند. خطای یک
-  // اندازه/فرمت آپلود را نمی‌شکند؛ نسخه در اولین درخواست ساخته می‌شود.
-  const variants = await writeEagerVariants(buffer, filename, image.width, {
+  const variants = await writeEagerVariants(sanitizedBuffer, filename, sanitizedWidth, {
     logger: request.log,
   })
 
   return reply.code(201).send({
     url: `${publicPath}/${filename}`,
-    width: image.width,
-    height: image.height,
-    size: buffer.length,
+    width: sanitizedWidth,
+    height: sanitizedHeight,
+    size: sanitizedBuffer.length,
     mimeType: image.mime,
-    // اندازه‌های آماده؛ URL هر نسخه از روی `url` هم قابل ساخت است:
-    // `<uuid>-<width>.webp` و `<uuid>-<width>.avif`
     variants,
   })
 }
@@ -170,7 +199,7 @@ async function serveStoredImage(request, reply) {
 export async function mediaRoutes(app) {
   app.addHook('onRequest', async (request) => {
     if (request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS') return
-    if (isBrowserRequest(request) && !csrfTokenIsValid(request)) {
+    if (request.sessionTokenHash && !csrfTokenIsValid(request)) {
       throw new HttpError(403, 'نشانهٔ امنیتی (CSRF) نامعتبر است؛ صفحه را تازه کنید', {
         code: 'csrf_token_invalid',
       })
@@ -217,13 +246,13 @@ export async function mediaRoutes(app) {
   // تأیید مدیر فقط در صف بازبینی استفاده می‌شود و مسیر عمومی جدا دارد.
   app.post(
     '/classifieds/images',
-    { config: { rateLimit: config.rateLimits.publicUpload } },
+    { config: { rateLimit: { ...config.rateLimits.publicUpload, keyGenerator: ipRateLimitKey } } },
     (request, reply) => handleImageUpload(request, reply, '/api/media/classifieds'),
   )
 
   app.post(
     '/ad-requests/images',
-    { config: { rateLimit: config.rateLimits.publicUpload } },
+    { config: { rateLimit: { ...config.rateLimits.publicUpload, keyGenerator: ipRateLimitKey } } },
     (request, reply) => handleImageUpload(request, reply, '/api/media/ad-requests'),
   )
 

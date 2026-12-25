@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { config } from '../config.js'
 import { normalizeAddressForRateLimit } from './rateLimitKey.js'
 
@@ -88,8 +88,22 @@ export function recordSecurityEvent({ ipHash, statusCode }) {
     bucket = new Map()
     securityMinutes.set(minute, bucket)
   }
-  if (bucket.has(ipHash) || bucket.size < MAX_SECURITY_IPS_PER_MINUTE) {
+  if (bucket.has(ipHash)) {
     bucket.set(ipHash, (bucket.get(ipHash) ?? 0) + 1)
+  } else if (bucket.size < MAX_SECURITY_IPS_PER_MINUTE) {
+    bucket.set(ipHash, 1)
+  } else {
+    // جایگزینی کم‌تکرارترین IP تا مهاجم با ساخت ۵۰۰ آدرس تصادفی نتواند هشدار را کور کند.
+    let lowestKey = null
+    let lowestCount = Infinity
+    for (const [key, count] of bucket) {
+      if (count < lowestCount) {
+        lowestCount = count
+        lowestKey = key
+      }
+    }
+    if (lowestKey !== null) bucket.delete(lowestKey)
+    bucket.set(ipHash, 1)
   }
 
   const status = String(statusCode)
@@ -375,10 +389,11 @@ export function resetMetrics() {
   ringCount = 0
 }
 
-/** مقایسه‌ی ثابت‌زمان توکن متریک؛ طول متفاوت هم false می‌دهد. */
+/** مقایسه‌ی ثابت‌زمان توکن متریک؛ با هش SHA-256 طول توکن هم نشت نمی‌کند. */
 export function metricsTokenMatches(provided, expected) {
-  const a = Buffer.from(String(provided ?? ''))
-  const b = Buffer.from(String(expected ?? ''))
-  if (!b.length || a.length !== b.length) return false
+  const expectedText = String(expected ?? '')
+  if (!expectedText.length) return false
+  const a = createHash('sha256').update(String(provided ?? '')).digest()
+  const b = createHash('sha256').update(expectedText).digest()
   return timingSafeEqual(a, b)
 }

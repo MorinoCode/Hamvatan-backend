@@ -16,6 +16,16 @@ function generateManageSecret() {
   return randomBytes(24).toString('base64url')
 }
 
+const MAX_SUBSCRIPTIONS_PER_USER = 50
+
+function safeStringEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false
+  const bufA = Buffer.from(a, 'utf8')
+  const bufB = Buffer.from(b, 'utf8')
+  if (bufA.length !== bufB.length) return false
+  return timingSafeEqual(bufA, bufB)
+}
+
 function secretsEqual(provided, expectedHash) {
   if (!provided || !expectedHash) return false
   const actual = Buffer.from(hashPushValue(provided), 'utf8')
@@ -139,11 +149,12 @@ export async function upsertPushSubscription({
         throw new HttpError(403, 'دسترسی تغییر تنظیمات این دستگاه مجاز نیست', { code: 'forbidden' })
       }
       if (!keepSecret) {
-        const storedWebAuth = existingRows[0].web_subscription?.keys?.auth
+        const storedKeys = existingRows[0].web_subscription?.keys
+        const providedKeys = webSubscription?.keys
         const sameWebKeys =
           platform === 'web' &&
-          typeof storedWebAuth === 'string' &&
-          webSubscription?.keys?.auth === storedWebAuth
+          safeStringEqual(providedKeys?.auth, storedKeys?.auth) &&
+          safeStringEqual(providedKeys?.p256dh, storedKeys?.p256dh)
         if (!sameWebKeys) {
           throw new HttpError(403, 'برای به‌روزرسانی این اشتراک، کلید مدیریت معتبر لازم است', {
             code: 'forbidden',
@@ -175,6 +186,17 @@ export async function upsertPushSubscription({
         ],
       )
     } else {
+      if (userId) {
+        const { rows: countRows } = await client.query(
+          'SELECT count(*)::int AS total FROM push_subscriptions WHERE user_id = $1 AND is_active = true',
+          [userId],
+        )
+        if ((countRows[0]?.total ?? 0) >= MAX_SUBSCRIPTIONS_PER_USER) {
+          throw new HttpError(429, 'سقف تعداد دستگاه‌های فعال برای این حساب تکمیل است', {
+            code: 'subscription_limit_reached',
+          })
+        }
+      }
       nextManageSecret = generateManageSecret()
       const { rows: inserted } = await client.query(
         `INSERT INTO push_subscriptions
@@ -262,7 +284,14 @@ export async function deactivatePushSubscription({ subscriptionId, manageSecret 
     throw new HttpError(403, 'دسترسی لغو اشتراک این دستگاه مجاز نیست', { code: 'forbidden' })
   }
   await query(
-    'UPDATE push_subscriptions SET is_active = false, updated_at = now() WHERE id = $1',
+    `UPDATE push_subscriptions
+        SET is_active = false,
+            user_id = NULL,
+            device_token = 'revoked:' || id::text || ':' || left(token_hash, 16),
+            web_subscription = CASE WHEN platform = 'web' THEN '{}'::jsonb ELSE NULL END,
+            manage_secret_hash = repeat('0', 64),
+            updated_at = now()
+      WHERE id = $1`,
     [subscriptionId],
   )
   return { deactivated: true }
