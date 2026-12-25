@@ -40,22 +40,60 @@ jobs:
 
     env:
       DATABASE_URL: postgres://tills:tills@127.0.0.1:5432/tillsamans_test
+      NODE_ENV: test
+      UPLOAD_DIR: /tmp/hamvatan-test-uploads
+      RATE_LIMIT_STORE: memory
+      AUTH_SIGNUP_RATE_MAX: '5'
 
     steps:
-      - name: Checkout repository
+      - name: Checkout backend
         uses: actions/checkout@v4
+        with:
+          path: backend
+
+      - name: Checkout matching frontend branch for cross-repo contract tests
+        uses: actions/checkout@v4
+        with:
+          repository: MorinoCode/Hamvatan-frontend
+          ref: ${{ github.event.pull_request.base.ref || github.ref_name }}
+          path: frontend
+
+      - name: Checkout matching adminpanel branch for cross-repo contract tests
+        uses: actions/checkout@v4
+        with:
+          repository: MorinoCode/Hamvatan-admin
+          ref: ${{ github.event.pull_request.base.ref || github.ref_name }}
+          path: adminpanel
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
+          cache-dependency-path: backend/package-lock.json
 
       - name: Install dependencies
+        working-directory: backend
         run: npm ci
 
       - name: Setup database schema and migrations
+        working-directory: backend
         run: npm run db:setup
 
       - name: Run backend test suite
-        run: npm run test:unit
+        working-directory: backend
+        run: |
+          mkdir -p "$UPLOAD_DIR"
+          TESTS=()
+          for f in test/*.test.mjs; do
+            if [ "$f" = "test/listUrlState.test.mjs" ] && [ ! -f "../shared/listUrlState.ts" ]; then
+              echo "::notice::Skipping $f (../shared/listUrlState.ts lives outside this repo)"
+              continue
+            fi
+            if [ "$f" = "test/newsIngestContract.test.mjs" ] && [ ! -f "../docs/ingest-schema.json" ]; then
+              echo "::notice::Skipping $f (../docs/ingest-schema.json lives outside this repo)"
+              continue
+            fi
+            TESTS+=("$f")
+          done
+          node --disable-warning=ExperimentalWarning --experimental-strip-types --test-concurrency=1 --test "${TESTS[@]}"
