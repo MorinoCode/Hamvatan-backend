@@ -77,7 +77,7 @@ const adminUrl = `postgres://${DB_USER}@${HOST}:${PORT}/postgres`
 
 // آماده‌بودن «سرور» را روی دیتابیس postgres می‌سنجیم؛ دیتابیس تست هنوز ساخته نشده است.
 async function serverUp() {
-  const client = new pg.Client({ connectionString: adminUrl, connectionTimeoutMillis: 1500 })
+  const client = new pg.Client({ connectionString: adminUrl, connectionTimeoutMillis: 5000 })
   client.on('error', () => {})
   try {
     await client.connect()
@@ -113,7 +113,18 @@ if (!existsSync(path.join(DATA_DIR, 'PG_VERSION'))) {
 if (!(await serverUp())) {
   const control = spawnSync(
     findBinary('pg_ctl'),
-    ['-D', DATA_DIR, '-l', LOG_PATH, '-o', `-p ${PORT} -c listen_addresses=${HOST}`, '-w', '-t', '30', 'start'],
+    [
+      '-D',
+      DATA_DIR,
+      '-l',
+      LOG_PATH,
+      '-o',
+      `-p ${PORT} -c listen_addresses=${HOST} -c fsync=off -c synchronous_commit=off -c full_page_writes=off`,
+      '-w',
+      '-t',
+      '90',
+      'start',
+    ],
     { stdio: 'ignore', windowsHide: true },
   )
   if (control.status !== 0) fail('pg_ctl نتوانست کلاستر تست را بالا بیاورد')

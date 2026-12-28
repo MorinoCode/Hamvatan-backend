@@ -218,25 +218,47 @@ test('classifieds similar lookup accepts a slug as well as an id', async () => {
 })
 
 test('a classified submission with an image but no dimensions is rejected', async () => {
-  const { rows } = await query(
-    `SELECT slug FROM classified_categories WHERE is_active ORDER BY id LIMIT 1`,
-  )
-  const response = await app.inject({
+  const signup = await app.inject({
     method: 'POST',
-    url: '/api/classifieds',
+    url: '/api/auth/signup',
     headers: { origin: 'http://localhost:5173' },
+    remoteAddress: '198.51.100.193',
     payload: {
-      title: 'آگهی آزمون ابعاد',
-      description: 'توضیح کافی برای اعتبارسنجی این آگهی آزمون.',
-      categorySlug: rows[0].slug,
-      priceType: 'negotiable',
-      contactName: 'آزمون',
-      contactEmail: 'dims@example.test',
-      imageUrl: '/api/media/ad-requests/11111111-2222-3333-4444-555555555555.png',
+      displayName: 'آزمون ابعاد',
+      email: `dims-${randomUUID().slice(0, 8)}@example.test`,
+      password: 'DimsUser123!',
     },
   })
-  assert.equal(response.statusCode, 422, response.body)
-  assert.equal(response.json().fields.imageWidth, 'برای تصویر، عرض و ارتفاع لازم است')
+  assert.equal(signup.statusCode, 201, signup.body)
+  const sid = signup.cookies.find((c) => c.name === config.session.cookieName)?.value
+  const userId = signup.json().user.id
+
+  try {
+    const { rows } = await query(
+      `SELECT slug FROM classified_categories WHERE is_active ORDER BY id LIMIT 1`,
+    )
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/classifieds',
+      headers: {
+        origin: 'http://localhost:5173',
+        cookie: `${config.session.cookieName}=${sid}`,
+      },
+      payload: {
+        title: 'آگهی آزمون ابعاد',
+        description: 'توضیح کافی برای اعتبارسنجی این آگهی آزمون.',
+        categorySlug: rows[0].slug,
+        priceType: 'negotiable',
+        contactName: 'آزمون',
+        contactEmail: 'dims@example.test',
+        imageUrl: '/api/media/ad-requests/11111111-2222-3333-4444-555555555555.png',
+      },
+    })
+    assert.equal(response.statusCode, 422, response.body)
+    assert.equal(response.json().fields.imageWidth, 'برای تصویر، عرض و ارتفاع لازم است')
+  } finally {
+    await query('DELETE FROM users WHERE id = $1', [userId])
+  }
 })
 
 test('small helpers keep their documented edge contracts', async () => {

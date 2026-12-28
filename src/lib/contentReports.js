@@ -9,24 +9,34 @@ import { toAdminContentReport } from './serialize.js'
 // محتوای غیرعمومی گزارش‌پذیر نیست (۴۰۴)، تا فرم گزارش راهی برای کاوش ردیف‌های
 // پیش‌نویس یا منقضی نباشد.
 
-export const REPORT_TARGET_TYPES = ['classified', 'job', 'news']
+export const REPORT_TARGET_TYPES = ['classified', 'job', 'news', 'business']
 export const REPORT_REASONS = ['scam', 'spam', 'copyright', 'inappropriate', 'other']
 
 const TARGETS = {
   classified: {
     table: 'classified_ads',
+    titleColumn: 'title',
     url: (slug) => `/classifieds/${slug}`,
     publicCondition: "status = 'active' AND published_at <= now() AND (expires_at IS NULL OR expires_at > now())",
   },
   job: {
     table: 'job_ads',
+    titleColumn: 'title',
     url: (slug) => `/jobs/${slug}`,
     publicCondition: "status = 'active' AND published_at <= now() AND (expires_at IS NULL OR expires_at > now())",
   },
   news: {
     // همان ویو عمومی اخبار؛ خبر draft/archived اصلاً در آن نیست.
     table: 'published_news',
+    titleColumn: 'title',
     url: (slug) => `/news/${slug}`,
+    publicCondition: null,
+  },
+  business: {
+    // همان ویو عمومی کسب‌وکارها؛ پروفایل منتشرنشده گزارش‌پذیر نیست.
+    table: 'published_businesses',
+    titleColumn: 'name',
+    url: (slug) => `/businesses/${slug}`,
     publicCondition: null,
   },
 }
@@ -45,7 +55,7 @@ export async function createContentReport({ targetType, targetId, reason, detail
   const target = targetConfig(targetType)
   const where = target.publicCondition ? `AND ${target.publicCondition}` : ''
   const { rows } = await query(
-    `SELECT id, slug, title FROM ${target.table} WHERE id = $1::bigint ${where}`,
+    `SELECT id, slug, ${target.titleColumn} AS title FROM ${target.table} WHERE id = $1::bigint ${where}`,
     [targetId],
   )
   const row = rows[0]
@@ -141,6 +151,27 @@ async function takeDownTarget(client, { targetType, targetId, note, reviewedBy, 
     return { removed: true, title: rows[0].title }
   }
 
+  if (targetType === 'business') {
+    const { rows } = await client.query(
+      `UPDATE companies
+          SET is_published = false, updated_at = now()
+        WHERE id = $1::bigint AND is_published = true
+        RETURNING slug, name`,
+      [targetId],
+    )
+    if (!rows[0]) return { removed: false, title: null }
+    await recordAudit({
+      client,
+      request,
+      action: 'business.unpublish',
+      entityType: 'business',
+      entityId: targetId,
+      before: { isPublished: true, slug: rows[0].slug },
+      after: { isPublished: false, reason: 'content_report', note: note ?? null },
+    })
+    return { removed: true, title: rows[0].name }
+  }
+
   const noteText = note ?? 'این آگهی پس از گزارش تخلف برداشته شد'
   const { rows } = await client.query(
     `UPDATE ${target.table}
@@ -206,8 +237,18 @@ export async function resolveContentReport({ id, action, note, request }) {
     if (report.status !== 'open') {
       throw new HttpError(409, 'این گزارش قبلاً بررسی شده است', { code: 'already_reviewed' })
     }
-    if (action === 'remove' && report.target_type === 'news' && request.authUser?.role !== 'admin') {
-      throw new HttpError(403, 'برداشتن خبر فقط در اختیار مدیر اصلی است', { code: 'forbidden' })
+    if (
+      action === 'remove' &&
+      (report.target_type === 'news' || report.target_type === 'business') &&
+      request.authUser?.role !== 'admin'
+    ) {
+      throw new HttpError(
+        403,
+        report.target_type === 'news'
+          ? 'برداشتن خبر فقط در اختیار مدیر اصلی است'
+          : 'برداشتن کسب‌وکار فقط در اختیار مدیر اصلی است',
+        { code: 'forbidden' },
+      )
     }
 
     const takedown =

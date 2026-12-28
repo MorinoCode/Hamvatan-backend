@@ -12,10 +12,9 @@ export const CSRF_HEADER = 'x-csrf-token'
 export const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
 const HEX_48_PATTERN = /^[0-9a-f]{48}$/
-const CSRF_SECRET = process.env.CSRF_SECRET?.trim() || randomBytes(32).toString('hex')
 
 function signSessionCsrf(sessionTokenHash, nonce) {
-  return createHmac('sha256', CSRF_SECRET)
+  return createHmac('sha256', config.auth.csrfSecret)
     .update(`${sessionTokenHash}:${nonce}`)
     .digest('hex')
     .slice(0, 24)
@@ -40,7 +39,8 @@ export function csrfCookieOptions() {
     sameSite: 'lax',
     httpOnly: false,
     secure: config.session.secureCookie,
-    maxAge: 12 * 60 * 60,
+    // هم‌طول با نشست تا کوکی CSRF پیش از نشست منقضی نشود.
+    maxAge: config.session.ttlDays * 24 * 60 * 60,
   }
 }
 

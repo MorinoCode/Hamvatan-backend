@@ -24,7 +24,7 @@ const SESSION_TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,128}$/
 const SESSION_SELECT = `
   SELECT s.id, s.user_id, s.last_used_at, s.step_up_until, s.mfa_verified_at,
          u.id AS account_id, u.email, u.display_name, u.role, u.totp_enabled_at,
-         u.email_verified_at, u.created_at
+         u.email_verified_at, u.created_at, (u.password_hash IS NOT NULL) AS has_password
     FROM user_sessions s
     JOIN users u ON u.id = s.user_id
    WHERE s.token_hash = $1
@@ -78,6 +78,7 @@ export async function attachSession(request, reply) {
     role: row.role,
     // همان شکل کاربر در login/signup؛ بدون این، /account پس از رفرش «ایمیل تأییدنشده» نشان می‌داد.
     emailVerified: Boolean(row.email_verified_at),
+    hasPassword: Boolean(row.has_password),
     createdAt: row.created_at,
     // پنل از همین دو فیلد برای «۲FA اجباری» و «تأیید مجدد» استفاده می‌کند.
     twoFactorEnabled: Boolean(row.totp_enabled_at && row.mfa_verified_at),
@@ -97,7 +98,24 @@ export async function revokeSession(tokenHash, { runQuery = query } = {}) {
 }
 
 export async function revokeAllSessions(userId, { runQuery = query } = {}) {
-  await runQuery('UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [userId])
+  const { rowCount } = await runQuery(
+    'UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL',
+    [userId],
+  )
+  return rowCount ?? 0
+}
+
+export async function revokeOtherSessions(userId, keepTokenHash, { runQuery = query } = {}) {
+  if (!keepTokenHash) return revokeAllSessions(userId, { runQuery })
+  const { rowCount } = await runQuery(
+    `UPDATE user_sessions
+        SET revoked_at = now()
+      WHERE user_id = $1
+        AND token_hash <> $2
+        AND revoked_at IS NULL`,
+    [userId, keepTokenHash],
+  )
+  return rowCount ?? 0
 }
 
 export function sessionCookieOptions() {

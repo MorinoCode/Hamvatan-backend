@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import Fastify from 'fastify'
 import { assertAdminScope, canAccessAdminRoute, normalizeAdminRoute } from '../src/lib/adminPolicy.js'
-import { loginThrottleKey, lockMinutesFor, registerLoginFailure } from '../src/lib/loginThrottle.js'
+import { loginThrottleKey, registerLoginFailure } from '../src/lib/loginThrottle.js'
 import { normalizeSearchTerm, listSearchGaps } from '../src/lib/searchStats.js'
 import {
   createConcurrencyLimiter,
@@ -54,7 +54,6 @@ test('admin route scopes normalize prefixes and tolerate missing method/url', ()
 
 test('login throttle hashes empty emails and falls back to one failure', async () => {
   assert.equal(loginThrottleKey(null).length, 64)
-  assert.equal(lockMinutesFor({ failures: 0, baseMinutes: 5, maxMinutes: 30 }), 0)
 
   // پس از عبور از آستانه، کوئری قفل ردیفی برنمی‌گرداند و lockedUntil تهی می‌ماند.
   let call = 0

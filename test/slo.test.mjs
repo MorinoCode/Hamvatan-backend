@@ -4,7 +4,7 @@ import test from 'node:test'
 import { buildApp } from '../src/app.js'
 import { config } from '../src/config.js'
 import { closePool, query } from '../src/db/pool.js'
-import { collectReadiness, evaluateQueueSlo, sloAlertReport } from '../src/lib/health.js'
+import { evaluateQueueSlo, sloAlertReport } from '../src/lib/health.js'
 
 // SLO سن صف از همان readiness خوانده می‌شود، ولی وضعیت سرویس را خراب نمی‌کند:
 // صف قدیمی یعنی کار تیم عقب افتاده، نه این‌که API ناآماده است. مسیر

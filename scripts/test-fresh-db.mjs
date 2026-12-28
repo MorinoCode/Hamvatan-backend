@@ -741,8 +741,9 @@ async function run() {
     period: 30,
     secret: Secret.fromBase32(setup2fa.body.secret),
   })
+  const now = Date.now()
   const enable2fa = await api('POST', '/auth/2fa/enable', {
-    body: { code: totp.generate() },
+    body: { code: totp.generate({ timestamp: now - 30_000 }) },
     cookie: adminCookie,
   })
   expectStatus(enable2fa, 200, 'فعال‌سازی 2FA با کد TOTP')
@@ -752,7 +753,7 @@ async function run() {
   expectStatus(challenged, 202, 'ورود با 2FA چالش می‌خواهد')
   check(challenged.body?.requires2fa === true, 'پاسخ ورود requires2fa دارد')
   const verified = await api('POST', '/auth/2fa/verify', {
-    body: { challengeToken: challenged.body.challengeToken, code: totp.generate() },
+    body: { challengeToken: challenged.body.challengeToken, code: totp.generate({ timestamp: now }) },
   })
   expectStatus(verified, 200, 'کد TOTP چالش را تأیید می‌کند')
   const twoFactorCookie = sessionCookie(verified)
@@ -760,7 +761,7 @@ async function run() {
   expectStatus(afterTwoFactor, 200, 'نشست پس از 2FA معتبر است')
 
   const disable2fa = await api('POST', '/auth/2fa/disable', {
-    body: { password: ADMIN_PASSWORD, code: totp.generate() },
+    body: { password: ADMIN_PASSWORD, code: totp.generate({ timestamp: now + 30_000 }) },
     cookie: twoFactorCookie,
   })
   expectStatus(disable2fa, 200, 'غیرفعال‌سازی 2FA با رمز و کد')

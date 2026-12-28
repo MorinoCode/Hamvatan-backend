@@ -28,6 +28,9 @@ before(async () => {
     return { me: true }
   })
   app.post('/api/__cache-test/write', async () => ({ ok: true }))
+  app.get('/api/jobs/status/__probe/tok', async () => ({ status: 'pending' }))
+  app.get('/api/classifieds/status/__probe/tok', async () => ({ status: 'pending' }))
+  app.get('/api/my/__cache-probe', async () => ({ items: [] }))
   await app.ready()
 })
 
@@ -265,4 +268,17 @@ test('مقایسه‌ی If-None-Match مستقل آزمایش می‌شود', ()
   assert.equal(matchesIfNoneMatch('*', etag), true)
   assert.equal(matchesIfNoneMatch('W/"abcd"', etag), false)
   assert.equal(matchesIfNoneMatch('', etag), false)
+})
+
+test('مسیرهای حساس status و my هرگز ETag نمی‌گیرند (حتی با percent-encoding)', async () => {
+  for (const url of [
+    '/api/jobs/status/__probe/tok',
+    '/api/classifieds/status/__probe/tok',
+    '/api/my/__cache-probe',
+    '/api/%6dy/__cache-probe',
+  ]) {
+    const res = await app.inject({ method: 'GET', url })
+    assert.equal(res.statusCode, 200, url)
+    assert.equal(res.headers.etag, undefined, `${url} نباید ETag داشته باشد`)
+  }
 })

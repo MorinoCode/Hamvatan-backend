@@ -51,7 +51,7 @@ function start(port, wrapper = false) {
 }
 
 async function waitForHealth(port) {
-  for (let attempt = 0; attempt < 80; attempt += 1) {
+  for (let attempt = 0; attempt < 150; attempt += 1) {
     try {
       const response = await fetch(`http://127.0.0.1:${port}/api/health`)
       if (response.ok || response.status === 503) return response

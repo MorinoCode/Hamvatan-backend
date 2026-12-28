@@ -15,12 +15,15 @@ import {
 const ORIGIN = 'http://localhost:5173'
 const runId = randomUUID().slice(0, 8)
 const ADMIN_EMAIL = `jobsubmit-admin-${runId}@example.test`
+const SUBMITTER_EMAIL = `jobsubmit-submitter-${runId}@example.test`
 const MEMBER_EMAIL = `jobsubmit-member-${runId}@example.test`
 const CONTACT_EMAIL = `jobsubmit-${runId}@example.test`
 const PASSWORD = 'JobSubmit123'
 
 let app
 let adminCookie
+let submitterCookie
+let submitterId
 
 async function api(method, url, { body, cookie, remoteAddress = '203.0.113.150' } = {}) {
   const fullUrl = url.startsWith('/api/') ? url : `/api${url}`
@@ -74,11 +77,14 @@ before(async () => {
   await query('UPDATE users SET role = $1 WHERE email = $2', ['admin', ADMIN_EMAIL])
   const raw = signup.headers['set-cookie']
   adminCookie = (Array.isArray(raw) ? raw[0] : raw).split(';')[0]
+  submitterCookie = await signupUser(SUBMITTER_EMAIL, 'ثبت‌کننده شغل')
+  const { rows: submitters } = await query('SELECT id FROM users WHERE email = $1', [SUBMITTER_EMAIL])
+  submitterId = submitters[0].id
 })
 
 after(async () => {
   await query('DELETE FROM job_ads WHERE contact_email = $1', [CONTACT_EMAIL])
-  await query('DELETE FROM users WHERE email = ANY($1::text[])', [[ADMIN_EMAIL, MEMBER_EMAIL]])
+  await query('DELETE FROM users WHERE email = ANY($1::text[])', [[ADMIN_EMAIL, SUBMITTER_EMAIL, MEMBER_EMAIL]])
   await app.close()
   await closePool()
 })
@@ -96,8 +102,11 @@ async function signupUser(email, displayName) {
   return (Array.isArray(raw) ? raw[0] : raw).split(';')[0]
 }
 
-test('a guest submits a job ad stored as pending_review', async () => {
-  const response = await api('POST', '/jobs', { body: submission() })
+test('an authenticated member submits a job ad stored as pending_review while guest gets 401', async () => {
+  const guest = await api('POST', '/jobs', { body: submission(), remoteAddress: '203.0.113.147' })
+  assert.equal(guest.status, 401)
+
+  const response = await api('POST', '/jobs', { body: submission(), cookie: submitterCookie })
   assert.equal(response.status, 201, JSON.stringify(response.body))
 
   const receipt = response.body
@@ -115,7 +124,7 @@ test('a guest submits a job ad stored as pending_review', async () => {
   assert.equal(rows.length, 1, 'ردیف در job_ads ذخیره شد')
   assert.equal(rows[0].status, 'pending_review')
   assert.equal(rows[0].published_at, null, 'پیش از تأیید منتشر نمی‌شود')
-  assert.equal(rows[0].user_id, null, 'ارسال مهمان نویسندهٔ کاربری ندارد')
+  assert.equal(String(rows[0].user_id), String(submitterId), 'آگهی به کاربر واردشده متصل می‌شود')
   assert.equal(rows[0].company_name, 'Public Submit AB')
   assert.equal(rows[0].employment_type, 'full_time')
 
@@ -136,6 +145,7 @@ test('admin approval publishes the submitted job in the public list', async () =
   const title = `موقعیت تأییدی ${runId}`
   const created = await api('POST', '/jobs', {
     body: submission({ title }),
+    cookie: submitterCookie,
     remoteAddress: '203.0.113.151',
   })
   assert.equal(created.status, 201, JSON.stringify(created.body))
@@ -167,6 +177,7 @@ test('an optional phone is normalized, shown on the job page and editable with t
   const title = `موقعیت با تلفن ${runId}`
   const created = await api('POST', '/jobs', {
     body: submission({ title, contactPhone: '070-123 45 67' }),
+    cookie: submitterCookie,
     remoteAddress: '203.0.113.155',
   })
   assert.equal(created.status, 201, JSON.stringify(created.body))
@@ -204,21 +215,24 @@ test('an optional phone is normalized, shown on the job page and editable with t
 
   const withoutPhone = await api('POST', '/jobs', {
     body: submission({ title: `بدون تلفن ${runId}` }),
+    cookie: submitterCookie,
     remoteAddress: '203.0.113.156',
   })
   assert.equal(withoutPhone.status, 201, 'تلفن اختیاری است')
 
   const badPhone = await api('POST', '/jobs', {
     body: submission({ title: `تلفن نامعتبر ${runId}`, contactPhone: '12' }),
+    cookie: submitterCookie,
     remoteAddress: '203.0.113.157',
   })
   assert.equal(badPhone.status, 422)
   assert.ok(badPhone.body.fields.contactPhone)
 })
 
-test('guest submissions validate fields with field-level errors', async () => {
+test('submissions validate fields with field-level errors', async () => {
   const badSalary = await api('POST', '/jobs', {
     body: submission({ salaryMin: 50000, salaryMax: 100 }),
+    cookie: submitterCookie,
     remoteAddress: '203.0.113.152',
   })
   assert.equal(badSalary.status, 422)
@@ -226,6 +240,7 @@ test('guest submissions validate fields with field-level errors', async () => {
 
   const badCategory = await api('POST', '/jobs', {
     body: submission({ categorySlug: 'no-such-category' }),
+    cookie: submitterCookie,
     remoteAddress: '203.0.113.153',
   })
   assert.equal(badCategory.status, 422)
@@ -233,6 +248,7 @@ test('guest submissions validate fields with field-level errors', async () => {
 
   const missingEmail = await api('POST', '/jobs', {
     body: submission({ contactEmail: '' }),
+    cookie: submitterCookie,
     remoteAddress: '203.0.113.154',
   })
   assert.equal(missingEmail.status, 422)
@@ -289,6 +305,7 @@ test('a tampered guest payload cannot publish or claim an author', async () => {
       slug: 'hacked-slug',
       duplicate_of: null,
     },
+    cookie: submitterCookie,
     remoteAddress: '203.0.113.155',
   })
   assert.equal(response.status, 201, JSON.stringify(response.body))
@@ -304,7 +321,8 @@ test('a tampered guest payload cannot publish or claim an author', async () => {
   const row = rows[0]
   assert.equal(row.status, 'pending_review')
   assert.equal(row.published_at, null, 'تاریخ انتشار بدنه ذخیره نشد')
-  assert.equal(row.user_id, null, 'نویسندهٔ بدنه ذخیره نشد')
+  assert.equal(String(row.user_id), String(submitterId), 'نویسندهٔ بدنه نادیده گرفته شد')
+  assert.notEqual(String(row.user_id), String(adminId))
   assert.equal(row.reviewed_at, null)
   assert.equal(row.reviewed_by, null)
   assert.equal(row.expires_at, null)

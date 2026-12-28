@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { config } from '../config.js'
 import { answerChat } from '../lib/chatbot/answer.js'
 import { parseBody } from '../lib/queryParams.js'
+import { ipRateLimitKey } from '../lib/rateLimitKey.js'
 import { sanitizePlainText } from '../lib/sanitize.js'
 
 // چت عمومی سایت. کاملاً محلی است: دانش از فایل `data/chatbot-knowledge.json`
@@ -28,7 +29,7 @@ export async function chatRoutes(app) {
 
   app.post(
     '/',
-    { config: { rateLimit: config.chat.rateLimit } },
+    { config: { rateLimit: { ...config.chat.rateLimit, keyGenerator: ipRateLimitKey } } },
     async (request) => {
       const { message } = parseBody(chatSchema, request.body)
       const result = await answerChat(message)

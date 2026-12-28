@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { lookup } from 'node:dns'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, unlink, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import https from 'node:https'
 import { BlockList, isIP } from 'node:net'
 import path from 'node:path'
 import sharp from 'sharp'
 import { config } from '../config.js'
-import { objectStorageConfigured, putPublicObject } from './objectStorage.js'
+import { writeEagerVariants } from './imageVariants.js'
+import { deletePublicObject, objectStorageConfigured, putPublicObject } from './objectStorage.js'
 
 // کاور خبرِ ابزار دریافت خودکار: تصویر از نشانی منبع دانلود، به WebP تبدیل و
 // در فضای ذخیره‌سازی بیرونی (R2/S3) یا در صورت تنظیم‌نبودن، روی دیسک همین
@@ -204,6 +205,9 @@ export async function downloadRemoteImage(
     if (url.protocol !== 'https:' && url.protocol !== 'http:') {
       throw new CoverImageError('invalid_url', 'نشانی تصویر باید http یا https باشد')
     }
+    if (url.username || url.password) {
+      throw new CoverImageError('invalid_url', 'نشانی تصویر نباید شامل اطلاعات ورود باشد')
+    }
     const result = await requestOnce(url, { ...settings, deadlineAt }, isAllowedAddress)
     if (result.buffer) return result.buffer
     url = result.redirect
@@ -235,17 +239,42 @@ export async function convertToWebp(buffer, settings = config.ingest.image) {
   return { buffer: data, width: info.width, height: info.height }
 }
 
-async function storeLocally(buffer) {
+async function storeLocally(buffer, width) {
   const filename = `${randomUUID()}.webp`
   await mkdir(config.uploads.dir, { recursive: true })
   await writeFile(path.join(config.uploads.dir, filename), buffer, { flag: 'wx' })
-  return `/api/media/news/${filename}`
+  // نسخه‌های چنداندازهٔ WebP/AVIF از پیش ساخته می‌شوند تا اولین بازدید سرد نماند.
+  await writeEagerVariants(buffer, filename, width).catch(() => {})
+  return { url: `/api/media/news/${filename}`, key: filename }
 }
 
 async function storeRemotely(buffer) {
   const now = new Date()
   const key = `news/${now.getUTCFullYear()}/${String(now.getUTCMonth() + 1).padStart(2, '0')}/${randomUUID()}.webp`
-  return putPublicObject({ key, body: buffer, contentType: 'image/webp' })
+  const url = await putPublicObject({ key, body: buffer, contentType: 'image/webp' })
+  return { url, key }
+}
+
+/**
+ * پاک‌سازی تصویر ذخیره‌شده در صورت تکرار هم‌زمان یا شکست تراکنش ثبت خبر.
+ * هم فایل S3/R2 و هم فایل محلی + variantهای آن را حذف می‌کند تا نشت فضا رخ ندهد.
+ */
+export async function cleanupIngestedCoverImage(ingested) {
+  if (!ingested?.key) return
+  if (ingested.storage === 'object') {
+    await deletePublicObject({ key: ingested.key }).catch(() => {})
+    return
+  }
+  if (ingested.storage === 'local') {
+    const base = ingested.key.slice(0, ingested.key.lastIndexOf('.'))
+    await unlink(path.join(config.uploads.dir, ingested.key)).catch(() => {})
+    const entries = await readdir(config.uploads.dir).catch(() => [])
+    for (const entry of entries) {
+      if (entry.startsWith(`${base}-`)) {
+        await unlink(path.join(config.uploads.dir, entry)).catch(() => {})
+      }
+    }
+  }
 }
 
 // قابل جایگزینی در تست‌ها (بدون شبکهٔ واقعی).
@@ -262,17 +291,19 @@ export function setImageDownloaderForTests(fn) {
 
 /**
  * کل مسیر: دانلود → WebP → ذخیره. خروجی نشانی نهایی تصویر.
- * @returns {Promise<{ url: string, width: number, height: number, storage: 'object' | 'local' }>}
+ * @returns {Promise<{ url: string, key: string, width: number, height: number, storage: 'object' | 'local' }>}
  */
 export async function ingestCoverImage(sourceUrl) {
   const raw = await hooks.download(sourceUrl)
   const webp = await convertToWebp(raw)
   if (objectStorageConfigured()) {
     try {
-      return { url: await storeRemotely(webp.buffer), width: webp.width, height: webp.height, storage: 'object' }
+      const stored = await storeRemotely(webp.buffer)
+      return { url: stored.url, key: stored.key, width: webp.width, height: webp.height, storage: 'object' }
     } catch (error) {
       throw new CoverImageError('storage_failed', 'ذخیرهٔ تصویر ناموفق بود', { cause: error })
     }
   }
-  return { url: await storeLocally(webp.buffer), width: webp.width, height: webp.height, storage: 'local' }
+  const stored = await storeLocally(webp.buffer, webp.width)
+  return { url: stored.url, key: stored.key, width: webp.width, height: webp.height, storage: 'local' }
 }

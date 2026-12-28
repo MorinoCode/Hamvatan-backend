@@ -20,6 +20,7 @@ let placementCode = 'article-bottom'
 let emptyPlacementCode = null
 let cardPlacementCode = 'article-bottom'
 let bannerOnlyPlacementCode = 'article-bottom'
+let createdBannerOnlyPlacement = null
 const created = { advertisers: [], campaigns: [], ads: [], requests: [] }
 
 function cookieOf(response) {
@@ -73,8 +74,10 @@ before(async () => {
   const empty = await query(
     `SELECT p.code FROM ad_placements p
       WHERE p.is_active
+        AND p.code <> $1
         AND NOT EXISTS (SELECT 1 FROM ad_creative_placements cpl WHERE cpl.placement_id = p.id)
       ORDER BY p.id LIMIT 1`,
+    [placementCode],
   )
   emptyPlacementCode = empty.rows[0]?.code ?? null
   const card = await query(
@@ -91,12 +94,27 @@ before(async () => {
         AND NOT ('text_link' = ANY(allowed_types))
       ORDER BY id LIMIT 1`,
   )
-  bannerOnlyPlacementCode = bannerOnly.rows[0]?.code ?? placementCode
+  if (bannerOnly.rows[0]?.code) {
+    bannerOnlyPlacementCode = bannerOnly.rows[0].code
+  } else {
+    // پس از migration 062 همه جایگاه‌های پایه هر سه قالب را می‌پذیرند؛
+    // برای آزمودن رد قالب ناسازگار یک جایگاه فقط-بنر موقت می‌سازیم و در after پاک می‌کنیم.
+    createdBannerOnlyPlacement = `prio3-banner-${runId}`
+    await query(
+      `INSERT INTO ad_placements (code, label_fa, max_items, is_active, allowed_types)
+       VALUES ($1, 'جایگاه فقط بنر آزمون', 1, true, ARRAY['banner']::creative_type[])`,
+      [createdBannerOnlyPlacement],
+    )
+    bannerOnlyPlacementCode = createdBannerOnlyPlacement
+  }
 })
 
 after(async () => {
   if (created.requests.length) {
     await query('DELETE FROM ad_requests WHERE id = ANY($1::bigint[])', [created.requests])
+  }
+  if (createdBannerOnlyPlacement) {
+    await query('DELETE FROM ad_placements WHERE code = $1', [createdBannerOnlyPlacement])
   }
   if (created.campaigns.length) {
     await query('DELETE FROM ad_stats_daily WHERE campaign_id = ANY($1::bigint[])', [created.campaigns])
@@ -283,7 +301,6 @@ test('ad events accept a foreign referer and a null ad id is rejected', async ()
 
 test('public job routes validate city, tokens and resolve id or slug', async () => {
   const badCity = await api('POST', '/api/jobs', {
-    auth: false,
     body: {
       title: `Prio3 ${runId} job`,
       description: 'شرح شغل برای آزمون شهر ناموجود.',

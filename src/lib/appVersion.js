@@ -111,9 +111,15 @@ export async function getAppConfig(platform, options) {
   return map[platform] ?? null
 }
 
-export function evaluateAppVersion(config, clientVersion) {
+export function evaluateAppVersion(config, clientVersion, { requireVersion = false } = {}) {
   if (config.maintenance) return 'maintenance'
-  if (!clientVersion) return 'ok'
+  if (!clientVersion) {
+    if (requireVersion) {
+      const minRaised = compareSemver(config.minSupportedVersion, '0.1.0')
+      if (minRaised === null || minRaised > 0) return 'force'
+    }
+    return 'ok'
+  }
 
   const cmpMin = compareSemver(clientVersion, config.minSupportedVersion)
   // نسخهٔ غیرقابل‌تجزیه (غیر-semver) نباید در برابر حداقل نسخهٔ تعیین‌شده بای‌پس شود.

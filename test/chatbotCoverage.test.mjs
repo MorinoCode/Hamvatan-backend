@@ -99,6 +99,16 @@ test('answerChat handles greetings, fallback, refusals, privacy and live counts'
   assert.equal(englishGreeting.language, 'en')
   assert.equal(englishGreeting.intent, 'greeting')
 
+  const persianPhraseGreeting = await answerChat('سلام علیکم!')
+  assert.equal(persianPhraseGreeting.language, 'fa')
+  assert.equal(persianPhraseGreeting.intent, 'greeting')
+  assert.equal(persianPhraseGreeting.refused, false)
+
+  const swedishPhraseGreeting = await answerChat('God dag!')
+  assert.equal(swedishPhraseGreeting.language, 'sv')
+  assert.equal(swedishPhraseGreeting.intent, 'greeting')
+  assert.equal(swedishPhraseGreeting.refused, false)
+
   const fallback = await answerChat('موضوع نامربوط کاملاً ناشناخته')
   assert.equal(fallback.intent, 'fallback')
   assert.ok(fallback.reply.length > 0)

@@ -20,7 +20,6 @@ const moderator2Email = `assign-mod2-${runId}@example.test`
 let app
 let adminCookie
 let moderatorCookie
-let moderator2Cookie
 let adminId
 let moderatorId
 let moderator2Id
@@ -88,7 +87,6 @@ before(async () => {
     payload: { displayName: 'ناظر دوم', email: moderator2Email, password },
   })
   assert.equal(moderator2Signup.statusCode, 201, moderator2Signup.body)
-  moderator2Cookie = moderator2Signup.cookies.find((cookie) => cookie.name === 'tillsamans_sid')?.value
   moderator2Id = moderator2Signup.json().user.id
 
   const adminSignup = await app.inject({

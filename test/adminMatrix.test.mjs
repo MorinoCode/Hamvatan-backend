@@ -181,11 +181,20 @@ async function adFixture() {
 test('creative patch accepts every optional field together', async () => {
   const { ad } = await adFixture()
   const { rows } = await query('SELECT version FROM ad_creatives WHERE id = $1', [ad.id])
-  // کارت هم‌شکل محتوا فقط در پایان خبر مجاز است؛ روی جایگاه بنری باید 422 بدهد.
-  const wrongFormat = await api('PATCH', `/admin/ads/${ad.id}`, {
-    body: { version: Number(rows[0].version), type: 'sponsored-card', placementCodes: [bannerOnlyPlacementCode] },
-  })
-  assert.equal(wrongFormat.status, 422, JSON.stringify(wrongFormat.body))
+  await query("UPDATE ad_placements SET allowed_types = ARRAY['banner']::creative_type[] WHERE code = $1", [
+    bannerOnlyPlacementCode,
+  ])
+  try {
+    const wrongFormat = await api('PATCH', `/admin/ads/${ad.id}`, {
+      body: { version: Number(rows[0].version), type: 'sponsored-card', placementCodes: [bannerOnlyPlacementCode] },
+    })
+    assert.equal(wrongFormat.status, 422, JSON.stringify(wrongFormat.body))
+  } finally {
+    await query(
+      "UPDATE ad_placements SET allowed_types = ARRAY['banner', 'sponsored_card', 'text_link']::creative_type[] WHERE code = $1",
+      [bannerOnlyPlacementCode],
+    )
+  }
 
   const patched = await api('PATCH', `/admin/ads/${ad.id}`, {
     body: {

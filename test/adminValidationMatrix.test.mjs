@@ -267,23 +267,32 @@ test('creative creation rejects an unknown campaign and an incompatible format',
   assert.equal(campaign.status, 201, JSON.stringify(campaign.body))
   created.campaigns.push(campaign.body.id)
 
-  const wrongFormat = await api('POST', '/admin/ads', {
-    body: {
-      campaignId: campaign.body.id,
-      type: 'sponsored-card',
-      title: `Valid ${runId} fmt ad`,
-      description: 'توضیح',
-      targetUrl: null,
-      imageUrl: null,
-      imageWidth: null,
-      imageHeight: null,
-      priority: 0,
-      // جایگاه بنری کارت را نمی‌پذیرد؛ پایان خبر حالا می‌پذیرد (migration 044).
-      placementCodes: [bannerOnlyPlacementCode],
-      isActive: true,
-      queue: true,
-    },
-  })
-  assert.equal(wrongFormat.status, 422, JSON.stringify(wrongFormat.body))
-  assert.ok(wrongFormat.body.fields?.placementCodes, JSON.stringify(wrongFormat.body))
+  await query("UPDATE ad_placements SET allowed_types = ARRAY['banner']::creative_type[] WHERE code = $1", [
+    bannerOnlyPlacementCode,
+  ])
+  try {
+    const wrongFormat = await api('POST', '/admin/ads', {
+      body: {
+        campaignId: campaign.body.id,
+        type: 'sponsored-card',
+        title: `Valid ${runId} fmt ad`,
+        description: 'توضیح',
+        targetUrl: null,
+        imageUrl: null,
+        imageWidth: null,
+        imageHeight: null,
+        priority: 0,
+        placementCodes: [bannerOnlyPlacementCode],
+        isActive: true,
+        queue: true,
+      },
+    })
+    assert.equal(wrongFormat.status, 422, JSON.stringify(wrongFormat.body))
+    assert.ok(wrongFormat.body.fields?.placementCodes, JSON.stringify(wrongFormat.body))
+  } finally {
+    await query(
+      "UPDATE ad_placements SET allowed_types = ARRAY['banner', 'sponsored_card', 'text_link']::creative_type[] WHERE code = $1",
+      [bannerOnlyPlacementCode],
+    )
+  }
 })

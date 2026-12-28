@@ -247,6 +247,16 @@ test('API عمومی اشتراک مهمان، حفاظت manageSecret و لغو
   const webSub2 = subWeb2Res.json()
   createdSubIds.push(webSub2.subscriptionId)
 
+  const zeroIdUnsubRes = await app.inject({
+    method: 'POST',
+    url: '/api/push/unsubscribe',
+    payload: {
+      subscriptionId: '0',
+      manageSecret: webSub2.manageSecret,
+    },
+  })
+  assert.equal(zeroIdUnsubRes.statusCode, 422)
+
   const unsubRes = await app.inject({
     method: 'POST',
     url: '/api/push/unsubscribe',
@@ -413,4 +423,72 @@ test('پنل ادمین: انتشار خبر با sendPush، آمار پوش و 
   assert.equal(bcRes.statusCode, 201)
   const bcEvent = bcRes.json().event
   if (bcEvent?.id) createdEventIds.push(bcEvent.id)
+
+  for (const badTarget of ['/news/../admin', '/%2e%2e/admin', '/news/%2f%2fevil.test']) {
+    const badRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/push/broadcast',
+      headers: { cookie: adminCookie },
+      payload: {
+        title: `اطلاعیه نامعتبر ${runId}`,
+        body: 'آزمون رد مسیر غیرمجاز در broadcast',
+        channel: 'news',
+        targetUrl: badTarget,
+      },
+    })
+    assert.equal(badRes.statusCode, 422, `مسیر ${badTarget} باید رد شود`)
+  }
+})
+
+test('بازیابی اشتراک موبایل پس از پاک‌شدن localStorage و broadcast فوری برای کانال‌های job/classified', async () => {
+  // ثبت مجدد iOS با همان deviceToken بدون manageSecret باید موفق شود و کلید تازه بدهد (نه قفل دائمی 403)
+  const recovered = await app.inject({
+    method: 'POST',
+    url: '/api/push/subscribe',
+    payload: {
+      platform: 'ios',
+      deviceToken: FCM_TOKEN_IOS,
+      preferences: [{ channel: 'news' }, { channel: 'classified', q: 'لپ‌تاپ' }],
+    },
+  })
+  assert.equal(recovered.statusCode, 200, recovered.body)
+  assert.ok(recovered.json().manageSecret.length >= 20)
+
+  // کلید مدیریت اشتباه همچنان 403 می‌دهد
+  const wrongSecret = await app.inject({
+    method: 'POST',
+    url: '/api/push/subscribe',
+    payload: {
+      platform: 'ios',
+      deviceToken: FCM_TOKEN_IOS,
+      manageSecret: 'wrong-secret-11111111111111111111',
+      preferences: [{ channel: 'news' }],
+    },
+  })
+  assert.equal(wrongSecret.statusCode, 403)
+
+  // ارسال فوری (urgent) به کانال classified باید مشترکین دارای کلیدواژه/دسته را هم شامل شود
+  const urgentClassified = await enqueuePushEvent(
+    { query },
+    {
+      entityType: 'broadcast',
+      entityId: null,
+      triggerKind: 'broadcast',
+      channel: 'classified',
+      categorySlug: null,
+      citySlug: null,
+      pushScope: 'urgent',
+      title: `اطلاعیه فوری نیازمندی ${runId}`,
+      body: 'اطلاع‌رسانی عمومی بخش آگهی‌ها',
+      targetUrl: '/classifieds',
+    },
+  )
+  assert.ok(urgentClassified?.id)
+  createdEventIds.push(urgentClassified.id)
+  const { rows: [evRow] } = await query('SELECT * FROM push_events WHERE id = $1', [urgentClassified.id])
+  const matched = await findMatchingSubscriptions(evRow)
+  assert.ok(
+    matched.some((m) => m.platform === 'android' && m.deviceToken === FCM_TOKEN_ANDROID),
+    'مشترک اندرویدی دارای فیلتر کلیدواژه باید broadcast فوری classified را دریافت کند',
+  )
 })

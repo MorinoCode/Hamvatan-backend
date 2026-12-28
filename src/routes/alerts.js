@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { config } from '../config.js'
 import { HttpError } from '../lib/httpError.js'
 import { parseBody, SLUG_PATTERN } from '../lib/queryParams.js'
+import { ipRateLimitKey } from '../lib/rateLimitKey.js'
 import { EMAIL_PATTERN, normalizeEmail, sanitizePlainText } from '../lib/sanitize.js'
 import {
   createSavedAlert,
@@ -68,8 +69,8 @@ export async function alertsRoutes(app) {
 
   app.post(
     '/',
-    // ثبت عمومی؛ سقف پایین جلوی اسپم صف ایمیل را می‌گیرد.
-    { config: { rateLimit: { max: 5, timeWindow: '10 minutes' } } },
+    // ثبت عمومی؛ سقف پایین بر اساس IP جلوی دور زدن با حساب‌های یک‌بارمصرف را می‌گیرد.
+    { config: { rateLimit: { max: 5, timeWindow: '10 minutes', keyGenerator: ipRateLimitKey } } },
     async (request, reply) => {
       const data = parseBody(subscribeSchema, request.body)
 
@@ -111,7 +112,7 @@ export async function alertsRoutes(app) {
   // bearer است و فقط فیلترها/وضعیت لازم است.
   app.get(
     '/:token',
-    { config: { rateLimit: config.adRequests.statusRateLimit } },
+    { config: { rateLimit: { ...config.adRequests.statusRateLimit, keyGenerator: ipRateLimitKey } } },
     async (request) => {
       const token = String(request.params.token)
       if (!ALERT_TOKEN_PATTERN.test(token)) {
@@ -135,7 +136,7 @@ export async function alertsRoutes(app) {
   // و یک GET نمی‌تواند بی‌اجازه هشدار کسی را خاموش کند.
   app.post(
     '/:token/unsubscribe',
-    { config: { rateLimit: config.adRequests.statusRateLimit } },
+    { config: { rateLimit: { ...config.adRequests.statusRateLimit, keyGenerator: ipRateLimitKey } } },
     async (request) => {
       const token = String(request.params.token)
       if (!ALERT_TOKEN_PATTERN.test(token)) {

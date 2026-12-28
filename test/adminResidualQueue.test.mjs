@@ -22,7 +22,6 @@ let newsCategory
 let companyId
 let newsCategorySlug = null
 const ids = { jobs: [], classifieds: [], news: [], requests: [], creatives: [] }
-const created = { jobs: [], classifieds: [] }
 
 async function api(method, url, { body } = {}) {
   const response = await app.inject({
@@ -247,7 +246,7 @@ test('ad request queue cursor keeps pending rows before reviewed ones', async ()
   assert.ok(!firstPageIds.includes(String(reviewed.id)), JSON.stringify(firstPageIds))
   assert.equal(typeof page.body.nextCursor, 'string')
 
-  const afterApproved = await makeRequest('after-approved')
+  await makeRequest('after-approved')
 
   // دو ردیف approved تا صفحهٔ keyset با باکت صفر هم nextCursor بسازد.
   const reviewedTwo = await makeRequest('reviewed-two')

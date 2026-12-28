@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import sharp from 'sharp'
 import { config } from '../config.js'
-import { requireRole } from '../lib/authGuard.js'
+import { requireAuth, requireRole } from '../lib/authGuard.js'
 import { csrfTokenIsValid } from '../lib/csrf.js'
 import { detectImage, IMAGE_CONTENT_TYPES } from '../lib/imageFile.js'
 import { HttpError } from '../lib/httpError.js'
@@ -243,11 +243,14 @@ export async function mediaRoutes(app) {
       }),
   )
 
-  // تصویر آگهی متفرقه از سایت می‌آید (بدون گارد ولی با سقف نرخ)؛ فایل تا
+  // تصویر آگهی متفرقه فقط برای کاربران واردشده (همراه با سقف نرخ)؛ فایل تا
   // تأیید مدیر فقط در صف بازبینی استفاده می‌شود و مسیر عمومی جدا دارد.
   app.post(
     '/classifieds/images',
-    { config: { rateLimit: { ...config.rateLimits.publicUpload, keyGenerator: ipRateLimitKey } } },
+    {
+      preHandler: requireAuth(),
+      config: { rateLimit: { ...config.rateLimits.publicUpload, keyGenerator: ipRateLimitKey } },
+    },
     (request, reply) => handleImageUpload(request, reply, '/api/media/classifieds'),
   )
 

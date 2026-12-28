@@ -10,6 +10,8 @@ export const pool = new pg.Pool({
   connectionTimeoutMillis: 5_000,
   // جلوگیری از گیر کردن کوئری نامحدود (کوئری سنگین گزارش‌ها باید جدا تنظیم شود)
   statement_timeout: 10_000,
+  // جلوگیری از باز ماندن تراکنش بیکار و مسدود کردن VACUUM یا قفل‌های ردیف
+  idle_in_transaction_session_timeout: 30_000,
 })
 
 pool.on('error', (error) => {

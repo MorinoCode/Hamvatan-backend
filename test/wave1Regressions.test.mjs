@@ -77,6 +77,7 @@ test('wave1: approveListing emits push_events with real slug, categorySlug, and 
     method: 'POST',
     url: '/api/jobs',
     headers: { origin: ORIGIN },
+    cookies: { tillsamans_sid: adminCookie },
     remoteAddress: '198.51.100.77',
     payload: {
       title: `تست موج یک شغل ${runId}`,

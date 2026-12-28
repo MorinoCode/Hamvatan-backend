@@ -77,7 +77,9 @@ test('enabling two-factor with a live code works once and rejects a second attem
   recoveryCodes = setup.body.recoveryCodes
   assert.ok(secret)
 
-  const enabled = await api('POST', '/api/auth/2fa/enable', { body: { code: codeNow() } })
+  const enabled = await api('POST', '/api/auth/2fa/enable', {
+    body: { code: totpFor(secret, EMAIL).generate({ timestamp: Date.now() - 30_000 }) },
+  })
   assert.equal(enabled.status, 200, JSON.stringify(enabled.body))
   assert.equal(enabled.body.ok, true)
   cookie = cookieOf(enabled)

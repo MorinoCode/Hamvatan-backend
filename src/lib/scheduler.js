@@ -12,6 +12,7 @@ import { purgeSearchStats } from './searchStats.js'
 import { runUploadGc } from './uploads.js'
 import { promoteAdWaitlist } from './adWaitlist.js'
 import { remindStaleAdRequests } from './adReminders.js'
+import { remindExpiringListings } from './listingReminders.js'
 
 // زمان‌بندی پایدار: وضعیت jobها در جدول `scheduled_jobs` است، نه در حافظه.
 // هر tick فقط jobهای سررسیده را با lease می‌گیرد؛ بنابراین ری‌استارت، اجرای
@@ -169,6 +170,12 @@ export function createJobRegistry({ logger = console, transport }) {
       name: 'ad_request_reminders',
       intervalMs: 60 * 60 * 1000,
       handler: () => remindStaleAdRequests({ logger }),
+    },
+    {
+      // یادآوری ۳ روز پیش از انقضای آگهی‌های فعال کاربران برای تمدید یک‌کلیکی.
+      name: 'listing_expiry_reminders',
+      intervalMs: 6 * 60 * 60 * 1000,
+      handler: () => remindExpiringListings({ logger }),
     },
     {
       name: 'ad_rollup',

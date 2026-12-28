@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import test, { after } from 'node:test'
+import test from 'node:test'
 import { closePool } from '../src/db/pool.js'
 import { collectReadiness, sloAlertReport } from '../src/lib/health.js'
 import {
@@ -161,6 +161,37 @@ test('readiness وضعیت دیسک را دارد و دیسک پر در گزار
 test('ارجاع‌های تصویر از دیتابیس خوانده می‌شوند', async () => {
   const referenced = await referencedUploadFiles()
   assert.ok(referenced instanceof Set)
+})
+
+test('GC نسخه‌های variant یتیم (بدون فایل اصلی) را هم پاک می‌کند', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), `tillsamans-orphan-variants-${runId}-`))
+  const old = new Date(Date.now() - 48 * hour)
+  const orphanBase = randomUUID()
+  const referencedBase = randomUUID()
+  const orphanVariant = `${orphanBase}-640.webp`
+  const orphanAvif = `${orphanBase}-640.avif`
+  const refVariant = `${referencedBase}-640.webp`
+
+  try {
+    for (const name of [orphanVariant, orphanAvif, refVariant]) {
+      await writeFile(path.join(dir, name), 'variant-data')
+      await utimes(path.join(dir, name), old, old)
+    }
+
+    const runQuery = async () => ({ rows: [{ url: `/api/media/news/${referencedBase}.webp` }] })
+    const res = await runUploadGc({
+      dir,
+      runQuery,
+      minAgeMs: 24 * hour,
+      maxDeletes: 10,
+      logger: { info() {}, warn() {} },
+    })
+    assert.ok(res.freedBytes > 0)
+    const remaining = await readdir(dir)
+    assert.deepEqual(remaining, [refVariant])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
 test.after(async () => {

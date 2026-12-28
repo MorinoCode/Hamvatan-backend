@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { config } from '../config.js'
 import { HttpError } from '../lib/httpError.js'
 import { parseBody, SLUG_PATTERN } from '../lib/queryParams.js'
+import { ipRateLimitKey } from '../lib/rateLimitKey.js'
 import { isAllowedWebPushEndpoint } from '../lib/pushTransport.js'
 import { sanitizePlainText } from '../lib/sanitize.js'
 import {
@@ -87,7 +88,7 @@ const subscribeSchema = z
 
 const updatePrefsSchema = z
   .object({
-    subscriptionId: z.string().regex(/^\d+$/, 'شناسهٔ اشتراک نامعتبر است'),
+    subscriptionId: z.string().regex(/^\d{1,18}$/, 'شناسهٔ اشتراک نامعتبر است'),
     manageSecret: z.string().trim().min(16).max(128),
     preferences: z.array(preferenceItemSchema).min(1).max(30),
   })
@@ -95,7 +96,7 @@ const updatePrefsSchema = z
 
 const unsubscribeSchema = z
   .object({
-    subscriptionId: z.string().regex(/^\d+$/, 'شناسهٔ اشتراک نامعتبر است'),
+    subscriptionId: z.string().regex(/^\d{1,18}$/, 'شناسهٔ اشتراک نامعتبر است'),
     manageSecret: z.string().trim().min(16).max(128),
     platform: z.enum(['web', 'android', 'ios']).optional(),
     deviceToken: z.string().trim().min(16).max(2048).optional(),
@@ -120,7 +121,7 @@ export async function pushRoutes(app) {
 
   app.post(
     '/subscribe',
-    { config: { rateLimit: { max: 20, timeWindow: '10 minutes' } } },
+    { config: { rateLimit: { max: 20, timeWindow: '10 minutes', keyGenerator: ipRateLimitKey } } },
     async (request, reply) => {
       reply.header('Cache-Control', 'no-store')
       const body = parseBody(subscribeSchema, request.body)
@@ -145,7 +146,7 @@ export async function pushRoutes(app) {
 
   app.patch(
     '/preferences',
-    { config: { rateLimit: { max: 30, timeWindow: '10 minutes' } } },
+    { config: { rateLimit: { max: 30, timeWindow: '10 minutes', keyGenerator: ipRateLimitKey } } },
     async (request, reply) => {
       reply.header('Cache-Control', 'no-store')
       const body = parseBody(updatePrefsSchema, request.body)
@@ -163,10 +164,13 @@ export async function pushRoutes(app) {
 
   app.post(
     '/unsubscribe',
-    { config: { rateLimit: { max: 20, timeWindow: '10 minutes' } } },
+    { config: { rateLimit: { max: 20, timeWindow: '10 minutes', keyGenerator: ipRateLimitKey } } },
     async (request, reply) => {
       reply.header('Cache-Control', 'no-store')
       const body = parseBody(unsubscribeSchema, request.body)
+      if (BigInt(body.subscriptionId) <= 0n) {
+        throw new HttpError(422, 'شناسهٔ اشتراک نامعتبر است', { code: 'validation_failed' })
+      }
       return deactivatePushSubscription(body)
     },
   )

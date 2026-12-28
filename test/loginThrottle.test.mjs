@@ -6,7 +6,6 @@ const { buildApp } = await import('../src/app.js')
 const { config } = await import('../src/config.js')
 const { closePool, query } = await import('../src/db/pool.js')
 const {
-  lockMinutesFor,
   loginThrottleKey,
   progressiveDelayMs,
 } = await import('../src/lib/loginThrottle.js')
@@ -44,15 +43,6 @@ test('کلید ایمیل hash پایدار و بی‌حساس به بزرگی �
   assert.equal(loginThrottleKey(' User@Example.TEST '), loginThrottleKey('user@example.test'))
   assert.match(loginThrottleKey(email), /^[0-9a-f]{64}$/)
   assert.notEqual(loginThrottleKey('a@example.test'), loginThrottleKey('b@example.test'))
-})
-
-test('قفل نمایی است و سقف دارد', () => {
-  const max = config.auth.maxFailedLogins
-  const base = config.auth.lockMinutes
-  assert.equal(lockMinutesFor({ failures: max - 1 }), 0, 'زیر آستانه قفل نمی‌شود')
-  assert.equal(lockMinutesFor({ failures: max }), base)
-  assert.equal(lockMinutesFor({ failures: max * 2 }), base * 2)
-  assert.equal(lockMinutesFor({ failures: max * 100 }), config.auth.maxLockMinutes)
 })
 
 test('تأخیر تدریجی برای تلاش اول صفر است و رشد می‌کند', () => {

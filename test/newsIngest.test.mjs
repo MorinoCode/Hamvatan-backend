@@ -175,6 +175,16 @@ test('an auto-publish tool goes live at once', async () => {
   assert.match(response.body.url, /^\/news\/[a-z0-9-]+$/)
   const { rows } = await query('SELECT 1 FROM published_news WHERE id = $1', [response.body.id])
   assert.equal(rows.length, 1)
+  const { rows: pushRows } = await query(
+    `SELECT channel, trigger_kind, target_url FROM push_events
+      WHERE entity_type = 'news' AND entity_id = $1`,
+    [response.body.id],
+  )
+  assert.equal(pushRows.length, 1)
+  assert.equal(pushRows[0].channel, 'news')
+  assert.equal(pushRows[0].trigger_kind, 'publish')
+  assert.equal(pushRows[0].target_url, response.body.url)
+  await query(`DELETE FROM push_events WHERE entity_type = 'news' AND entity_id = $1`, [response.body.id])
 })
 
 test('the cover is converted to WebP, resized and stored on our side', async () => {

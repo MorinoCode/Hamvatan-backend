@@ -239,6 +239,9 @@ test('campaign lifecycle: create, list filters, patch, extend, duplicate, report
   assert.equal(expiring.status, 200)
   assert.ok(Array.isArray(expiring.body.items))
 
+  const badExpiring = await api('GET', '/admin/campaigns/expiring?days=abc')
+  assert.equal(badExpiring.status, 422)
+
   const patched = await api('PATCH', `/admin/campaigns/${campaign.id}`, {
     body: { name: `${NAME} campaign patched`, status: 'paused', version: campaign.version },
   })
@@ -656,6 +659,9 @@ test('global search, team list, audit and outbox endpoints answer with real rows
 
   const badReport = await api('GET', '/admin/reports/ads?from=2026-02-01&to=2026-01-01')
   assert.equal(badReport.status, 422)
+
+  const invalidCalendarDate = await api('GET', '/admin/reports/ads?from=2026-99-99&to=2026-01-01')
+  assert.equal(invalidCalendarDate.status, 422)
 })
 
 test('step-up protected team changes and CSV export refuse without a fresh session', async () => {
@@ -1203,4 +1209,10 @@ test('simultaneous writes with the same version lose the optimistic race', async
     }),
   ])
   assert.deepEqual([teamFirst.status, teamSecond.status].sort(), [200, 409])
+})
+
+test('reports endpoint rejects non-existent calendar rollover dates like 2026-02-31 with 422', async () => {
+  const res = await api('GET', '/admin/reports/ads?from=2026-02-31&to=2026-03-05')
+  assert.equal(res.status, 422)
+  assert.equal(res.body.code, 'validation_failed')
 })

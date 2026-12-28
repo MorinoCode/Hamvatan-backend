@@ -1,5 +1,4 @@
 import { query } from '../db/pool.js'
-import { HttpError } from '../lib/httpError.js'
 
 // تعداد localidadهای فعال برای autocomplete
 const LOCATIONS_QUERY = `
@@ -35,7 +34,11 @@ const BUSINESS_CATEGORIES_QUERY = `
 
 export async function taxonomyRoutes(app) {
   app.addHook('onSend', async (_request, reply) => {
-    reply.header('Cache-Control', 'public, max-age=300, stale-while-revalidate=60')
+    if (reply.statusCode === 200) {
+      reply.header('Cache-Control', 'public, max-age=300, stale-while-revalidate=60')
+    } else {
+      reply.header('Cache-Control', 'no-store')
+    }
   })
 
   // کلاسیک: دسته‌ها + شهرها

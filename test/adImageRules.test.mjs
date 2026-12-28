@@ -303,7 +303,7 @@ test('in-feed sponsored cards use their 16:9 card rule, not the banner rule', as
     title: 'infeed-good',
   })
   const approved = await api('POST', `/admin/ad-requests/${compliant.id}/approve`, {
-    body: { durationDays: 10 },
+    body: { startsAt: new Date(Date.now() + 180 * 86_400_000).toISOString(), durationDays: 10 },
   })
   assert.equal(approved.status, 200, JSON.stringify(approved.body))
   created.campaigns.push(String(approved.body.campaignId))
@@ -350,7 +350,8 @@ test('one registry: DB rules cover every image-capable placement and the panel A
   })
   const cardRule = byCode['news-infeed'].imageRules['sponsored-card']
   assert.ok(Math.abs(cardRule.aspectRatio - 16 / 9) < 0.001, JSON.stringify(cardRule))
-  assert.equal(byCode['news-infeed'].imageRules.banner, undefined)
+  assert.deepEqual(byCode['news-infeed'].imageRules.banner, byCode['news-top'].imageRules.banner)
+  assert.deepEqual(byCode['news-top'].imageRules['sponsored-card'], cardRule)
   assert.deepEqual(byCode['article-bottom'].imageRules['sponsored-card'], cardRule)
 
   // پنل هیچ جدول موازی ندارد: همان ردیف‌های دیتابیس از این API خوانده می‌شوند.

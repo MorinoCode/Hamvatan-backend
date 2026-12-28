@@ -150,22 +150,31 @@ test('content patch rejects a creative format the placement does not accept', as
   assert.equal(request.status, 201, JSON.stringify(request.body))
   const { rows } = await query('SELECT version FROM ad_requests WHERE id = $1', [request.body.id])
 
-  const response = await api('PATCH', `/admin/ad-requests/${request.body.id}/content`, {
-    body: {
-      version: Number(rows[0].version),
-      advertiserName: `Residual2 format ${runId}`,
-      contactName: 'آزمون',
-      contactEmail: `residual2-format-${runId}@example.test`,
-      // کارت روی این جایگاه بنری پذیرفته نمی‌شود (پایان خبر کارت را قبول می‌کند).
-      placementCode: bannerOnlyPlacementCode,
-      type: 'sponsored-card',
-      imageUrl: null,
-      imageWidth: null,
-      imageHeight: null,
-      targetUrl: null,
-    },
-  })
-  assert.equal(response.status, 422, JSON.stringify(response.body))
+  await query("UPDATE ad_placements SET allowed_types = ARRAY['banner']::creative_type[] WHERE code = $1", [
+    bannerOnlyPlacementCode,
+  ])
+  try {
+    const response = await api('PATCH', `/admin/ad-requests/${request.body.id}/content`, {
+      body: {
+        version: Number(rows[0].version),
+        advertiserName: `Residual2 format ${runId}`,
+        contactName: 'آزمون',
+        contactEmail: `residual2-format-${runId}@example.test`,
+        placementCode: bannerOnlyPlacementCode,
+        type: 'sponsored-card',
+        imageUrl: null,
+        imageWidth: null,
+        imageHeight: null,
+        targetUrl: null,
+      },
+    })
+    assert.equal(response.status, 422, JSON.stringify(response.body))
+  } finally {
+    await query(
+      "UPDATE ad_placements SET allowed_types = ARRAY['banner', 'sponsored_card', 'text_link']::creative_type[] WHERE code = $1",
+      [bannerOnlyPlacementCode],
+    )
+  }
 })
 
 test('bulk action reports a per-row error for a missing request', async () => {

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { HttpError } from '../lib/httpError.js'
 import { parseBody } from '../lib/queryParams.js'
+import { ipRateLimitKey } from '../lib/rateLimitKey.js'
 import { normalizeEmail, sanitizePlainText } from '../lib/sanitize.js'
 import { createContentReport, REPORT_REASONS, REPORT_TARGET_TYPES } from '../lib/contentReports.js'
 
@@ -40,7 +41,7 @@ const reportSchema = z
     targetId: z
       .union([z.string(), z.number()])
       .transform((value) => String(value).trim())
-      .refine((value) => /^\d{1,18}$/.test(value), 'شناسه محتوا معتبر نیست'),
+      .refine((value) => /^\d{1,18}$/.test(value) && BigInt(value) > 0n, 'شناسه محتوا معتبر نیست'),
     reason: z.enum(REPORT_REASONS, { error: 'دلیل گزارش را انتخاب کنید' }),
     details: optionalText(1000),
     reporterEmail: optionalEmail,
@@ -57,8 +58,8 @@ export async function contentReportsRoutes(app) {
   app.post(
     '/',
     {
-      // ارسال عمومی؛ سقف پایین جلوی اسپم صف رسیدگی را می‌گیرد.
-      config: { rateLimit: { max: 5, timeWindow: '10 minutes' } },
+      // ارسال عمومی؛ سقف پایین بر اساس IP جلوی اسپم صف رسیدگی را می‌گیرد.
+      config: { rateLimit: { max: 5, timeWindow: '10 minutes', keyGenerator: ipRateLimitKey } },
     },
     async (request, reply) => {
       const data = parseBody(reportSchema, request.body)

@@ -114,21 +114,6 @@ export async function newsReviewRoutes(app, { loadNews, loadNewsRow, assertNewsP
     }
 
     const approved = await loadNews(id)
-    if (sendPush) {
-      await enqueuePushEvent({ query }, {
-        entityType: 'news',
-        entityId: id,
-        triggerKind: 'approve',
-        channel: 'news',
-        categorySlug: approved.categorySlug,
-        pushScope,
-        title: approved.title,
-        body: approved.summary || approved.title,
-        targetUrl: `/news/${approved.slug}`,
-        imageUrl: approved.coverImageUrl,
-        createdByAdminId: request.authUser?.id ?? null,
-      })
-    }
 
     await recordAudit({
       request,
@@ -138,6 +123,27 @@ export async function newsReviewRoutes(app, { loadNews, loadNewsRow, assertNewsP
       before: { status: current.status },
       after: { status: 'published', sendPush },
     })
+
+    if (sendPush) {
+      try {
+        await enqueuePushEvent({ query }, {
+          entityType: 'news',
+          entityId: id,
+          triggerKind: 'approve',
+          channel: 'news',
+          categorySlug: approved.categorySlug,
+          pushScope,
+          title: approved.title,
+          body: approved.summary || approved.title,
+          targetUrl: `/news/${approved.slug}`,
+          imageUrl: approved.coverImageUrl,
+          createdByAdminId: request.authUser?.id ?? null,
+        })
+      } catch (err) {
+        request.log?.warn?.({ err, entityType: 'news', entityId: id }, 'push_enqueue_failed')
+      }
+    }
+
     return approved
   })
 

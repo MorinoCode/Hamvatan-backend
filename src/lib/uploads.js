@@ -29,6 +29,8 @@ const REFERENCE_SQL = `
   SELECT cover_image_url FROM news_articles WHERE cover_image_url IS NOT NULL
   UNION ALL
   SELECT url FROM classified_ad_images
+  UNION ALL
+  SELECT image_url FROM push_events WHERE image_url IS NOT NULL
 `
 
 /** نام فایل معتبر را از URL بیرون می‌کشد؛ هر چیز دیگری null است. */
@@ -85,7 +87,7 @@ async function variantFilesByBase(dir) {
     const info = await stat(path.join(dir, name)).catch(() => null)
     if (!info?.isFile()) continue
     const list = byBase.get(match[1]) ?? []
-    list.push({ name, size: info.size })
+    list.push({ name, size: info.size, mtimeMs: info.mtimeMs })
     byBase.set(match[1], list)
   }
 
@@ -111,7 +113,13 @@ export async function runUploadGc({
   )
 
   const batch = orphans.slice(0, Math.max(0, maxDeletes))
-  const variants = batch.length ? await variantFilesByBase(dir) : new Map()
+  const variants = maxDeletes > 0 ? await variantFilesByBase(dir) : new Map()
+  const referencedBases = new Set(
+    [...referenced].map((name) => name.slice(0, name.lastIndexOf('.'))),
+  )
+  const presentMainBases = new Set(
+    files.map((file) => file.name.slice(0, file.name.lastIndexOf('.'))),
+  )
   let removed = 0
   let freedBytes = 0
 
@@ -135,6 +143,27 @@ export async function runUploadGc({
       } catch (error) {
         if (error.code !== 'ENOENT') {
           logger.warn?.({ err: error, file: variant.name }, 'حذف نسخهٔ تصویر ناموفق بود')
+        }
+      }
+    }
+    variants.delete(base)
+  }
+
+  // پاک‌سازی فایل‌های variant یتیم که فایل اصلی‌شان پیش‌تر حذف شده ولی خودشان روی دیسک مانده‌اند.
+  let remainingVariantBudget = Math.max(0, maxDeletes - removed)
+  for (const [base, list] of variants) {
+    if (remainingVariantBudget <= 0) break
+    if (referencedBases.has(base) || presentMainBases.has(base)) continue
+    for (const variant of list) {
+      if (remainingVariantBudget <= 0) break
+      if (minAgeMs && minAgeMs > 0 && now - variant.mtimeMs < minAgeMs) continue
+      try {
+        await remove(path.join(dir, variant.name))
+        freedBytes += variant.size
+        remainingVariantBudget -= 1
+      } catch (error) {
+        if (error.code !== 'ENOENT') {
+          logger.warn?.({ err: error, file: variant.name }, 'حذف نسخهٔ یتیم تصویر ناموفق بود')
         }
       }
     }
