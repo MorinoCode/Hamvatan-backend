@@ -92,9 +92,10 @@ test('شمارنده بازدید آگهی، یادآوری پیش از انقض
   const secondRun = await remindExpiringListings({ daysAhead: 3, logger: { info() {} } })
   assert.equal(secondRun.remindedJobs, 0)
 
-  // ۳) پکیج‌ها و ظرفیت جایگاه‌های تبلیغات عمومی
+  // ۳) پکیج‌ها و ظرفیت جایگاه‌های تبلیغات عمومی (قیمت واقعی از دیتابیس، بدون هاردکد)
   const pkgsRes = await app.inject({ method: 'GET', url: '/api/ads/packages' })
   assert.equal(pkgsRes.statusCode, 200, pkgsRes.body)
+  assert.equal(pkgsRes.headers['cache-control'], 'no-cache')
   const pkgs = pkgsRes.json()
   assert.equal(pkgs.currency, 'SEK')
   assert.ok(Array.isArray(pkgs.items) && pkgs.items.length > 0)
@@ -102,5 +103,14 @@ test('شمارنده بازدید آگهی، یادآوری پیش از انقض
   assert.ok(hero)
   assert.equal(hero.tier, 'premium')
   assert.ok(hero.weeklyPriceSek > 0)
+  assert.ok(hero.monthlyPriceSek > 0)
   assert.equal(typeof hero.availableSlots, 'number')
+
+  // تغییر قیمت در دیتابیس باید بلافاصله در /api/ads/packages بازتاب پیدا کند
+  await query("UPDATE ad_placements SET base_price = 2250, monthly_price = 7500 WHERE code = 'home-hero'")
+  const updatedRes = await app.inject({ method: 'GET', url: '/api/ads/packages' })
+  assert.equal(updatedRes.statusCode, 200)
+  const updatedHero = updatedRes.json().items.find((p) => p.code === 'home-hero')
+  assert.equal(updatedHero.weeklyPriceSek, 2250)
+  assert.equal(updatedHero.monthlyPriceSek, 7500)
 })

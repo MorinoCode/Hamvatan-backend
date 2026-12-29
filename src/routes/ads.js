@@ -103,11 +103,12 @@ export async function adsRoutes(app) {
     }
   })
 
-  // نمای شفاف پکیج‌ها، جایگاه‌های فعال و ظرفیت آزاد برای صفحهٔ /advertise (بدون هیچ دادهٔ محرمانهٔ مشتریان).
+  // نمای شفاف پکیج‌ها، جایگاه‌های فعال، قیمت واقعی از دیتابیس و ظرفیت آزاد زنده برای صفحهٔ /advertise.
   app.get('/packages', async (_request, reply) => {
     const { rows } = await query(
       `SELECT p.code, p.label_fa, p.max_items, p.allowed_types,
-              (SELECT count(*)::int
+              p.base_price, p.monthly_price,
+              (SELECT count(DISTINCT cpl.creative_id)::int
                  FROM ad_creative_placements cpl
                  JOIN active_ad_creatives cr ON cr.id = cpl.creative_id
                 WHERE cpl.placement_id = p.id) AS live_ads
@@ -126,13 +127,18 @@ export async function adsRoutes(app) {
           : row.code.endsWith('-top') || row.code.endsWith('-infeed')
             ? 'featured'
             : 'standard'
-      const weeklyPriceSek = tier === 'premium' ? 1490 : tier === 'featured' ? 890 : 490
+      const weeklyPriceSek =
+        row.base_price === null || row.base_price === undefined ? null : Number(row.base_price)
+      const monthlyPriceSek =
+        row.monthly_price === null || row.monthly_price === undefined
+          ? null
+          : Number(row.monthly_price)
       return {
         code: row.code,
         label: row.label_fa,
         tier,
         weeklyPriceSek,
-        monthlyPriceSek: Math.round(weeklyPriceSek * 3.5),
+        monthlyPriceSek,
         maxItems,
         liveAds,
         availableSlots,
@@ -140,7 +146,7 @@ export async function adsRoutes(app) {
       }
     })
 
-    reply.header('Cache-Control', 'public, max-age=120')
+    reply.header('Cache-Control', 'no-cache')
     return { currency: 'SEK', items }
   })
 

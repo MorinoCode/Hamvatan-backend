@@ -284,6 +284,8 @@ export function toAdminPlacement(row) {
     liveAds: Number(row.live_ads ?? 0),
     totalAds: Number(row.total_ads ?? 0),
     basePrice: row.base_price === null || row.base_price === undefined ? null : Number(row.base_price),
+    monthlyPrice:
+      row.monthly_price === null || row.monthly_price === undefined ? null : Number(row.monthly_price),
     waiting: Number(row.waiting ?? 0),
     imageRules,
   }

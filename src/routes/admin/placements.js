@@ -15,7 +15,15 @@ const placementPatchSchema = z.object({
     .transform((value) => (value === null || value === '' ? null : Number(value)))
     .refine(
       (value) => value === null || (Number.isFinite(value) && value >= 0 && value <= 99_999_999),
-      'قیمت پایه معتبر نیست',
+      'قیمت هفتگی معتبر نیست',
+    )
+    .optional(),
+  monthlyPrice: z
+    .union([z.number(), z.string(), z.null()])
+    .transform((value) => (value === null || value === '' ? null : Number(value)))
+    .refine(
+      (value) => value === null || (Number.isFinite(value) && value >= 0 && value <= 99_999_999),
+      'قیمت ماهانه معتبر نیست',
     )
     .optional(),
 })
@@ -52,8 +60,8 @@ function parseDateSpan(request, defaultDays) {
 export function registerAdminPlacementRoutes(app) {
   app.get('/placements', async () => {
     const { rows } = await query(
-      `SELECT p.id, p.code, p.label_fa, p.max_items, p.is_active,
-              (SELECT count(*)::int
+      `SELECT p.id, p.code, p.label_fa, p.max_items, p.is_active, p.base_price, p.monthly_price,
+              (SELECT count(DISTINCT cpl.creative_id)::int
                  FROM ad_creative_placements cpl
                  JOIN active_ad_creatives cr ON cr.id = cpl.creative_id
                 WHERE cpl.placement_id = p.id) AS live_ads,
@@ -171,8 +179,9 @@ export function registerAdminPlacementRoutes(app) {
     const data = parseBody(placementPatchSchema, request.body)
 
     const hasBasePrice = Object.prototype.hasOwnProperty.call(request.body ?? {}, 'basePrice')
+    const hasMonthlyPrice = Object.prototype.hasOwnProperty.call(request.body ?? {}, 'monthlyPrice')
     const { rows: beforeRows } = await query(
-      'SELECT id, code, label_fa, max_items, is_active, base_price FROM ad_placements WHERE code = $1',
+      'SELECT id, code, label_fa, max_items, is_active, base_price, monthly_price FROM ad_placements WHERE code = $1',
       [code],
     )
     if (!beforeRows[0]) throw new HttpError(404, 'این جایگاه پیدا نشد', { code: 'not_found' })
@@ -181,9 +190,10 @@ export function registerAdminPlacementRoutes(app) {
           SET label_fa = COALESCE($2, label_fa),
               max_items = COALESCE($3, max_items),
               is_active = COALESCE($4, is_active),
-              base_price = CASE WHEN $5::boolean THEN $6 ELSE base_price END
+              base_price = CASE WHEN $5::boolean THEN $6 ELSE base_price END,
+              monthly_price = CASE WHEN $7::boolean THEN $8 ELSE monthly_price END
         WHERE code = $1
-        RETURNING id, code, label_fa, max_items, is_active, base_price`,
+        RETURNING id, code, label_fa, max_items, is_active, base_price, monthly_price`,
       [
         code,
         data.label ?? null,
@@ -191,6 +201,8 @@ export function registerAdminPlacementRoutes(app) {
         data.isActive ?? null,
         hasBasePrice,
         data.basePrice ?? null,
+        hasMonthlyPrice,
+        data.monthlyPrice ?? null,
       ],
     )
     if (!rows[0]) throw new HttpError(404, 'این جایگاه پیدا نشد', { code: 'not_found' })
