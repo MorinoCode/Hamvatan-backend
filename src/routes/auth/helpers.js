@@ -13,6 +13,7 @@ import { ipRateLimitKey } from '../../lib/rateLimitKey.js'
 import { hashSessionToken, sessionCookieOptions } from '../../lib/session.js'
 import {
   createRecoveryCodes,
+  encryptTotpSecret,
   hashRecoveryCode,
   newTotpSecret,
   totpFor,
@@ -108,7 +109,7 @@ export async function setupTwoFactor(userId, { runQuery = query } = {}) {
   const recoveryCodes = createRecoveryCodes(10)
 
   await runQuery(`UPDATE users SET totp_secret = $1, updated_at = now() WHERE id = $2`, [
-    secret,
+    encryptTotpSecret(secret),
     userId,
   ])
 

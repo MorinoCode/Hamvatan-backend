@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
 import { config } from '../config.js'
-import { query } from '../db/pool.js'
+import { query, withTransaction } from '../db/pool.js'
 import { verifyAuditChain } from './audit.js'
 import { runAuditRetention, runExpirySweep } from './maintenance.js'
 import { recordAuditChainCheck } from './metrics.js'
@@ -22,6 +22,9 @@ const SESSION_PURGE_INTERVAL_MS = 6 * 60 * 60 * 1000
 const RATE_LIMIT_PURGE_INTERVAL_MS = 6 * 60 * 60 * 1000
 const ROLLUP_MAX_CATCHUP_DAYS = 31
 const AUDIT_CHAIN_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000
+// جاب‌های سنگین شبانه سقف اجرای بالاتری دارند تا با رشد جدول‌ها به سقف ۱۰ثانیه‌ای
+// درخواست‌های وب نخورند؛ `SET LOCAL` فقط روی همان تراکنش اثر می‌گذارد.
+const HEAVY_JOB_STATEMENT_TIMEOUT_SQL = "SET LOCAL statement_timeout = '60s'"
 
 /**
  * جمع‌زدن آمار روزانه با جبران روزهای ازدست‌رفته: از روز بعد از آخرین rollup
@@ -41,7 +44,10 @@ export async function runDailyRollup({ logger = console } = {}) {
   )
 
   for (const row of rows) {
-    await query('SELECT rollup_ad_stats($1::date)', [row.day])
+    await withTransaction(async (client) => {
+      await client.query(HEAVY_JOB_STATEMENT_TIMEOUT_SQL)
+      await client.query('SELECT rollup_ad_stats($1::date)', [row.day])
+    })
   }
 
   const result = {
@@ -150,9 +156,14 @@ export function createJobRegistry({ logger = console, transport }) {
       name: 'audit_chain_check',
       intervalMs: AUDIT_CHAIN_CHECK_INTERVAL_MS,
       handler: async () => {
-        const { broken } = await verifyAuditChain()
-        const { rows } = await query('SELECT count(*)::int AS rows FROM admin_audit_log')
-        recordAuditChainCheck({ broken, rows: Number(rows[0].rows) })
+        const { broken, totalRows } = await withTransaction(async (client) => {
+          await client.query(HEAVY_JOB_STATEMENT_TIMEOUT_SQL)
+          const runQuery = (text, params) => client.query(text, params)
+          const check = await verifyAuditChain({ runQuery })
+          const { rows } = await runQuery('SELECT count(*)::int AS rows FROM admin_audit_log')
+          return { broken: check.broken, totalRows: Number(rows[0].rows) }
+        })
+        recordAuditChainCheck({ broken, rows: totalRows })
         if (broken > 0) {
           logger.error({ broken }, 'زنجیره‌ی hash audit نمی‌خواند؛ احتمال دستکاری تاریخچه')
         }

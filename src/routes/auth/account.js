@@ -36,6 +36,7 @@ const profilePatchSchema = z.object({
 const changePasswordSchema = z.object({
   currentPassword: z.string().max(200).optional(),
   newPassword: passwordField,
+  code: z.string().trim().min(6).max(20).optional(),
 })
 
 const logoutAllSchema = z.object({
@@ -79,7 +80,7 @@ export function registerAccountRoutes(app) {
 
     const data = parseBody(changePasswordSchema, request.body)
     const { rows } = await query(
-      'SELECT id, email, status, password_hash FROM users WHERE id = $1',
+      'SELECT id, email, status, password_hash, totp_secret, totp_enabled_at FROM users WHERE id = $1',
       [request.authUser.id],
     )
     const user = rows[0]
@@ -116,8 +117,33 @@ export function registerAccountRoutes(app) {
     }
 
     const nextHash = await hashPassword(data.newPassword)
-    const result = await withTransaction(async (client) => {
+    const outcome = await withTransaction(async (client) => {
       const runQuery = (text, params) => client.query(text, params)
+      const { rows: lockedRows } = await runQuery(
+        'SELECT id, email, status, totp_secret, totp_enabled_at FROM users WHERE id = $1 FOR UPDATE',
+        [user.id],
+      )
+      const locked = lockedRows[0]
+      if (!locked || locked.status !== 'active') {
+        throw new HttpError(401, 'حساب پیدا نشد', { code: 'unauthorized' })
+      }
+      if (locked.totp_enabled_at && locked.totp_secret) {
+        if (!data.code) {
+          throw new HttpError(422, 'کد تأیید دو مرحله‌ای لازم است', {
+            code: 'two_factor_required',
+            fields: { code: 'کد ۶ رقمی یا کد بازیابی را وارد کنید' },
+          })
+        }
+        const validCode = await consumeSecondFactor({
+          userId: locked.id,
+          secret: locked.totp_secret,
+          email: locked.email,
+          code: data.code,
+          runQuery,
+        })
+        if (!validCode) return { status: 'invalid_code' }
+      }
+
       const { rows: updatedRows } = await runQuery(
         `UPDATE users
             SET password_hash = $2,
@@ -138,11 +164,19 @@ export function registerAccountRoutes(app) {
         entityId: String(user.id),
         after: { revokedOtherSessions },
       })
-      return { user: toPublicUser(updated), revokedOtherSessions }
+      return { status: 'ok', user: toPublicUser(updated), revokedOtherSessions }
     })
 
+    if (outcome.status === 'invalid_code') {
+      const failure = await registerLoginFailure({ email: user.email }).catch(() => null)
+      if (failure?.lockedUntil && new Date(failure.lockedUntil).getTime() > Date.now()) {
+        throw tooManyAttempts(retryAfterSeconds(failure.lockedUntil))
+      }
+      throw new HttpError(401, 'کد تأیید نادرست است', { code: 'invalid_code' })
+    }
+
     await clearLoginThrottle({ email: user.email }).catch(() => {})
-    return { ok: true, ...result }
+    return { ok: true, user: outcome.user, revokedOtherSessions: outcome.revokedOtherSessions }
   })
 
   app.post('/logout-all', { config: ipLimitConfig(config.auth.twoFactorRateLimit) }, async (request, reply) => {

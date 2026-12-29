@@ -256,7 +256,7 @@ export async function mediaRoutes(app) {
 
   app.post(
     '/ad-requests/images',
-    { config: { rateLimit: { ...config.rateLimits.publicUpload, keyGenerator: ipRateLimitKey } } },
+    { config: { rateLimit: { ...config.rateLimits.adRequestUpload, keyGenerator: ipRateLimitKey } } },
     (request, reply) => handleImageUpload(request, reply, '/api/media/ad-requests'),
   )
 

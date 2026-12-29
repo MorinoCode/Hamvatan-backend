@@ -50,6 +50,10 @@ export const config = {
   port,
   host: process.env.HOST ?? '127.0.0.1',
   databaseUrl,
+  db: {
+    poolMax: Math.max(2, envInt(process.env.DB_POOL_MAX, 10)),
+  },
+  runScheduler: envBool(process.env.RUN_SCHEDULER, true),
   appOrigin,
   adminOrigin,
   allowedOrigins,
@@ -151,6 +155,11 @@ export const config = {
       process.env.JWT_SECRET,
       databaseUrl,
     ]),
+    totpEncryptionKey: deriveAppSecret(process.env.TOTP_ENCRYPTION_KEY, 'hamvatan:totp-enc-v1', [
+      process.env.CSRF_SECRET,
+      process.env.JWT_SECRET,
+      databaseUrl,
+    ]),
     requirePrivilegedTwoFactor: envBool(process.env.AUTH_REQUIRE_PRIVILEGED_2FA, isProduction),
     stepUpMinutes: envInt(process.env.AUTH_STEP_UP_MINUTES, 10),
     passwordResetTtlMinutes: envInt(process.env.AUTH_RESET_TOKEN_TTL_MINUTES, 30),
@@ -192,6 +201,10 @@ export const config = {
     publicUpload: {
       max: envInt(process.env.UPLOAD_PUBLIC_RATE_MAX, 20),
       timeWindow: process.env.UPLOAD_PUBLIC_RATE_WINDOW ?? '10 minutes',
+    },
+    adRequestUpload: {
+      max: envInt(process.env.UPLOAD_AD_REQUEST_RATE_MAX, 5),
+      timeWindow: process.env.UPLOAD_AD_REQUEST_RATE_WINDOW ?? '15 minutes',
     },
     adReport: {
       max: envInt(process.env.AD_REPORT_RATE_MAX, 60),

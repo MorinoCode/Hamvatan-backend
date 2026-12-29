@@ -5,7 +5,7 @@ import { config } from '../config.js'
 // در مقیاس با PgBouncer (transaction pooling) جلوتر می‌رود.
 export const pool = new pg.Pool({
   connectionString: config.databaseUrl,
-  max: 10,
+  max: config.db.poolMax,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 5_000,
   // جلوگیری از گیر کردن کوئری نامحدود (کوئری سنگین گزارش‌ها باید جدا تنظیم شود)

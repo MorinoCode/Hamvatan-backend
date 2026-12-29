@@ -118,6 +118,29 @@ export async function revokeOtherSessions(userId, keepTokenHash, { runQuery = qu
   return rowCount ?? 0
 }
 
+/**
+ * اجازه می‌دهد کاربر روی چند دستگاه (مثلاً موبایل و لپ‌تاپ) هم‌زمان وارد بماند،
+ * اما نشست‌های فعال قدیمی‌تر از سقف مجاز (`maxActive`) را خودکار باطل می‌کند.
+ */
+export async function pruneExcessSessions(userId, maxActive = 10, { runQuery = query } = {}) {
+  const limit = Math.max(1, Math.trunc(maxActive))
+  const { rowCount } = await runQuery(
+    `UPDATE user_sessions
+        SET revoked_at = now()
+      WHERE id IN (
+        SELECT id
+          FROM user_sessions
+         WHERE user_id = $1
+           AND revoked_at IS NULL
+           AND expires_at > now()
+         ORDER BY created_at DESC, id DESC
+         OFFSET $2
+      )`,
+    [userId, limit],
+  )
+  return rowCount ?? 0
+}
+
 export function sessionCookieOptions() {
   return {
     httpOnly: true,

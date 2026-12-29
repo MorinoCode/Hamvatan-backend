@@ -84,9 +84,7 @@ export async function adsRoutes(app) {
             .map((t) => t.trim().replace(/^W\//i, ''))
             .includes(normalized)
         if (matched) {
-          if (reply.statusCode >= 500) {
-            reply.header('Cache-Control', 'no-store')
-          } else if (!reply.getHeader('cache-control')) {
+          if (!reply.getHeader('cache-control')) {
             reply.header('Cache-Control', 'no-cache')
           }
           reply.code(304)

@@ -11,7 +11,7 @@ import {
   sleep,
 } from '../../lib/loginThrottle.js'
 import { dummyHashPromise, hashPassword, verifyPassword } from '../../lib/password.js'
-import { issueSession, revokeAllSessions, revokeSession } from '../../lib/session.js'
+import { issueSession, pruneExcessSessions, revokeSession } from '../../lib/session.js'
 import { deriveDisplayName } from '../../lib/socialAuth.js'
 import { createChallengeToken, hashToken } from '../../lib/twoFactor.js'
 import { loginSchema, signupSchema } from '../../lib/validation.js'
@@ -142,7 +142,6 @@ export function registerSessionRoutes(app) {
       if (!updatedRows[0]) {
         throw new HttpError(401, LOGIN_FAILED_MESSAGE, { code: 'invalid_credentials' })
       }
-      await revokeAllSessions(existing.id, { runQuery })
       const { token } = await issueSession({
         userId: existing.id,
         ip: request.ip,
@@ -150,6 +149,7 @@ export function registerSessionRoutes(app) {
         mfaVerified: false,
         runQuery,
       })
+      await pruneExcessSessions(existing.id, 10, { runQuery })
       return { user: updatedRows[0], token }
     })
     setSessionCookie(reply, issued.token)
