@@ -2,7 +2,6 @@ import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import { query, withTransaction } from '../db/pool.js'
 import { recordAudit } from '../lib/audit.js'
-import { requireStepUp } from '../lib/authGuard.js'
 import { HttpError } from '../lib/httpError.js'
 import { parseBody } from '../lib/queryParams.js'
 import { enqueuePushEvent } from '../lib/pushEvents.js'
@@ -183,8 +182,8 @@ export async function newsReviewRoutes(app, { loadNews, loadNewsRow, assertNewsP
     return { items: rows.map(toIngestClient) }
   })
 
-  // ساخت کلید یعنی دادن اجازهٔ ارسال خبر؛ مثل تغییر نقش، تأیید دوبارهٔ هویت می‌خواهد.
-  app.post('/ingest-clients', { preHandler: requireStepUp() }, async (request, reply) => {
+  // ساخت کلید فقط برای نقش admin مجاز است (پشت گاردهای نشست، CSRF و نقش پنل).
+  app.post('/ingest-clients', async (request, reply) => {
     const data = parseBody(clientCreateSchema, request.body ?? {})
     const key = generateIngestKey()
 
@@ -209,7 +208,7 @@ export async function newsReviewRoutes(app, { loadNews, loadNewsRow, assertNewsP
     return reply.code(201).send({ client: toIngestClient(created[0]), key })
   })
 
-  app.patch('/ingest-clients/:id', { preHandler: requireStepUp() }, async (request) => {
+  app.patch('/ingest-clients/:id', async (request) => {
     const id = parseId(request.params.id)
     const patch = parseBody(clientPatchSchema, request.body ?? {})
 

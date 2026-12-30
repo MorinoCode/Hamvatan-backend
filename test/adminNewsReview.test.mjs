@@ -202,12 +202,7 @@ test('a status change between load and update is reported as a conflict', async 
   }
 })
 
-test('ingest keys: step-up to create, key shown once and usable, then revoked for good', async () => {
-  const blocked = await api('POST', '/admin/ingest-clients', { body: { name: `ابزار ${runId}` } })
-  assert.equal(blocked.status, 403)
-  assert.equal(blocked.body.code, 'step_up_required')
-
-  await grantStepUp(ADMIN_EMAIL)
+test('ingest keys: admin creates directly without 2FA step-up, key shown once and usable, then revoked for good', async () => {
   const invalid = await api('POST', '/admin/ingest-clients', { body: { name: 'x' } })
   assert.equal(invalid.status, 422)
 
