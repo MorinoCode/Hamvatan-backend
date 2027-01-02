@@ -12,7 +12,7 @@ const SWEDISH_WORDS = new Set([
   'och', 'att', 'det', 'som', 'på', 'är', 'av', 'för', 'med', 'den', 'till',
   'inte', 'har', 'jag', 'du', 'vi', 'ni', 'kan', 'hur', 'vad', 'var', 'när',
   'varför', 'vilka', 'vilken', 'finns', 'jobb', 'annons', 'annonser', 'nyheter',
-  'företag', 'sajten', 'hej', 'tack', 'kostar', 'lägga', 'upp', 'söka',
+  'företag', 'sajten', 'hej', 'hejsan', 'tja', 'god', 'dag', 'tack', 'kostar', 'lägga', 'upp', 'söka',
 ])
 
 const ENGLISH_WORDS = new Set([

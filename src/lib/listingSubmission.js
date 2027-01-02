@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
-import { sanitizeHttpUrl, sanitizePlainText } from './sanitize.js'
+import { isSafeHttpUrl, sanitizeHttpUrl, sanitizePlainText } from './sanitize.js'
 import { SLUG_PATTERN } from './queryParams.js'
 
 // قواعد مشترک ثبت آگهی توسط کاربر (متفرقه و کاری). اسکیمای هر مسیر فیلدهای
@@ -16,7 +16,6 @@ export const UPLOADED_IMAGE_PATTERN =
   /^\/api\/media\/(?:classifieds|ad-requests)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpg|webp)$/i
 
 export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
-const HTTP_URL_PATTERN = /^https?:\/\/[^\s]+$/i
 
 /** متن پاک‌شده با حداقل/حداکثر طول؛ پیام خطا در همان فیلد برمی‌گردد. */
 export function boundedText(min, max, label) {
@@ -85,12 +84,12 @@ export function optionalHttpUrl(max, label) {
     .union([z.string(), z.null(), z.undefined()])
     .transform((value) => {
       if (value === null || value === undefined) return null
-      const trimmed = sanitizePlainText(value)
+      const trimmed = sanitizeHttpUrl(value)
       return trimmed ? trimmed : null
     })
     .refine((value) => value === null || value.length <= max, `${label} طولانی‌تر از حد مجاز است`)
     .refine(
-      (value) => value === null || HTTP_URL_PATTERN.test(value),
+      (value) => value === null || isSafeHttpUrl(value),
       `${label} باید با http:// یا https:// شروع شود`,
     )
     .default(null)
@@ -119,16 +118,65 @@ export const nullableDimension = z
   )
   .default(null)
 
+export const MAX_CLASSIFIED_IMAGES = 6
+
+const classifiedImageItemSchema = z.object({
+  url: z
+    .string()
+    .transform((value) => sanitizeHttpUrl(value))
+    .refine((value) => value.length > 0 && value.length <= 2048, 'نشانی تصویر معتبر نیست')
+    .refine(
+      (value) => UPLOADED_IMAGE_PATTERN.test(value),
+      'نشانی تصویر معتبر نیست؛ فایل را از همین فرم آپلود کنید',
+    ),
+  width: nullableDimension,
+  height: nullableDimension,
+})
+
+export const classifiedImagesField = z
+  .array(classifiedImageItemSchema)
+  .max(MAX_CLASSIFIED_IMAGES, `حداکثر ${MAX_CLASSIFIED_IMAGES} تصویر مجاز است`)
+  .optional()
+
 /**
  * تصویر باید ابعاد داشته باشد؛ جدول `classified_ad_images` هر دو را الزام می‌کند.
  * خطا با نام فیلد برمی‌گردد تا در فرم کنار همان فیلد دیده شود.
  */
-export function assertImageDimensions({ imageUrl, imageWidth, imageHeight }) {
+export function assertImageDimensions({ imageUrl, imageWidth, imageHeight, images }) {
+  if (Array.isArray(images)) {
+    for (const img of images) {
+      if (!img.width || !img.height) {
+        return { imageWidth: 'برای هر تصویر، عرض و ارتفاع لازم است' }
+      }
+    }
+    return null
+  }
   if (!imageUrl) return
   if (!imageWidth || !imageHeight) {
     return { imageWidth: 'برای تصویر، عرض و ارتفاع لازم است' }
   }
   return null
+}
+
+/**
+ * لیست تصاویر آگهی متفرقه را یکدست می‌کند (سازگار با هر دو فیلد جدید `images` و قدیمی `imageUrl`).
+ * خروجی `undefined` یعنی در PATCH تغییری در تصاویر خواسته نشده است.
+ */
+export function normalizeClassifiedImages({ images, imageUrl, imageWidth, imageHeight }) {
+  if (Array.isArray(images)) {
+    const seen = new Set()
+    const unique = []
+    for (const img of images) {
+      if (seen.has(img.url)) continue
+      seen.add(img.url)
+      unique.push({ url: img.url, width: img.width ?? null, height: img.height ?? null })
+      if (unique.length >= MAX_CLASSIFIED_IMAGES) break
+    }
+    return unique
+  }
+  if (imageUrl === undefined) return undefined
+  if (!imageUrl) return []
+  return [{ url: imageUrl, width: imageWidth ?? null, height: imageHeight ?? null }]
 }
 
 /** اسلاگ یکتا و کوتاه؛ کاربر آن را نمی‌بیند و فقط برای URL جزئیات است. */
@@ -177,7 +225,10 @@ export function listingReceipt(row, { kind, duplicate }) {
  */
 export function normalizePhone(raw) {
   if (!raw) return null
-  const digits = raw.replace(/\D/g, '')
+  const latin = String(raw)
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+  const digits = latin.replace(/\D/g, '')
   if (!digits) return null
   // اگر با 00 یا + شروع شده، پیش‌شمارهٔ کشور وجود دارد
   if (digits.startsWith('00')) {

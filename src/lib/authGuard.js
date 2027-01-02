@@ -1,5 +1,23 @@
 import { config } from '../config.js'
+import { SAFE_METHODS, csrfTokenIsValid, isBrowserRequest } from './csrf.js'
 import { HttpError } from './httpError.js'
+
+/**
+ * گارد ورود برای مسیرهای کاربر عادی (ثبت آگهی، مدیریت آگهی‌های من، آپلود تصویر آگهی).
+ * در درخواست‌های تغییردهندهٔ مرورگر، توکن CSRF متصل به نشست هم بررسی می‌شود.
+ */
+export function requireAuth() {
+  return async function authGuard(request) {
+    if (!request.authUser) {
+      throw new HttpError(401, 'برای این کار باید وارد حساب کاربری شوید', { code: 'unauthorized' })
+    }
+    if (!SAFE_METHODS.has(request.method) && isBrowserRequest(request) && !csrfTokenIsValid(request)) {
+      throw new HttpError(403, 'نشانهٔ امنیتی (CSRF) نامعتبر است؛ صفحه را تازه کنید', {
+        code: 'csrf_token_invalid',
+      })
+    }
+  }
+}
 
 // دسترسی پنل مدیریت با نقش کاربر کنترل می‌شود، نه با یک رمز/مسیر مخفی.
 // این گارد روی همه مسیرهای /api/admin اجرا می‌شود تا حتی با حدس زدن مسیر
@@ -15,8 +33,6 @@ const PRIVILEGED_ROLES = new Set(['admin', 'moderator'])
  */
 export function requireRole(...roles) {
   const allowed = new Set(roles)
-  const requiresTwoFactor =
-    config.auth.requirePrivilegedTwoFactor && roles.some((role) => PRIVILEGED_ROLES.has(role))
 
   return async function roleGuard(request) {
     if (!request.authUser) {
@@ -25,7 +41,13 @@ export function requireRole(...roles) {
     if (!allowed.has(request.authUser.role)) {
       throw new HttpError(403, 'این حساب دسترسی مدیریت ندارد', { code: 'forbidden' })
     }
-    if (requiresTwoFactor && !request.authUser.twoFactorEnabled) {
+    // اجبار 2FA باید بر اساس نقش واقعی کاربر بررسی شود نه نقش‌های مجاز مسیر،
+    // تا نقش finance به‌خاطر حضور در کنار admin/moderator روی /api/admin/* قفل نشود.
+    if (
+      config.auth.requirePrivilegedTwoFactor &&
+      PRIVILEGED_ROLES.has(request.authUser.role) &&
+      !request.authUser.twoFactorEnabled
+    ) {
       throw new HttpError(403, 'برای دسترسی به پنل مدیریت باید ورود دومرحله‌ای را فعال کنید', {
         code: 'two_factor_enrollment_required',
       })

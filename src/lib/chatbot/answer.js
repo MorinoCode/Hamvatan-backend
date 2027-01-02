@@ -23,13 +23,16 @@ const NUMBER_FORMATTERS = {
 const GREETING_WORDS = new Set([
   'سلام',
   'درود',
-  'سلام علیکم',
   'hi',
   'hello',
   'hey',
   'hej',
   'hejsan',
   'tja',
+])
+
+const GREETING_PHRASES = new Set([
+  'سلام علیکم',
   'god dag',
 ])
 
@@ -64,7 +67,10 @@ function renderCounts(counts, language) {
 }
 
 function isGreeting(message) {
-  const tokens = normalizeText(message).split(' ').filter(Boolean)
+  const normalized = normalizeText(message)
+  if (!normalized) return false
+  if (GREETING_PHRASES.has(normalized)) return true
+  const tokens = normalized.split(' ').filter(Boolean)
   return tokens.length > 0 && tokens.length <= 3 && tokens.every((token) => GREETING_WORDS.has(token))
 }
 

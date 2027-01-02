@@ -163,4 +163,10 @@ test('conflicts lists overlapping active creatives with string ids', async () =>
   assert.equal(typeof response.body.conflicts[0].id, 'string')
   assert.equal(typeof response.body.conflicts[0].title, 'string')
   assert.equal(typeof response.body.conflicts[0].campaignName, 'string')
+
+  const badDays = await api('GET', `/admin/ad-requests/${request.body.id}/conflicts?days=abc`)
+  assert.equal(badDays.status, 422)
+
+  const badStart = await api('GET', `/admin/ad-requests/${request.body.id}/conflicts?startsAt=not-a-date`)
+  assert.equal(badStart.status, 422)
 })

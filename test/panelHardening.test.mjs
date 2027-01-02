@@ -89,7 +89,9 @@ test('مدیر بدون 2FA به مسیرهای پنل دسترسی ندارد �
   secret = setup.json().secret
   assert.ok(secret)
 
-  const enabled = await call('POST', '/api/auth/2fa/enable', { payload: { code: currentCode() } })
+  const enabled = await call('POST', '/api/auth/2fa/enable', {
+    payload: { code: totpFor(secret, adminEmail).generate({ timestamp: Date.now() - 30_000 }) },
+  })
   assert.equal(enabled.statusCode, 200, enabled.body)
   adminCookie = enabled.cookies.find((item) => item.name === 'tillsamans_sid')?.value ?? adminCookie
 
@@ -148,4 +150,20 @@ test('خروجی CSV هم تأیید مجدد می‌خواهد و بعد از �
   const expired = await call('GET', '/api/admin/reports/ads/export.csv')
   assert.equal(expired.statusCode, 403)
   assert.equal(expired.json().code, 'step_up_required')
+})
+
+test('نقش finance در پروداکشن بدون 2FA پشت گارد /api/admin/* قفل نمی‌شود ولی moderator قفل می‌شود', async () => {
+  const { requireRole } = await import('../src/lib/authGuard.js')
+  const guard = requireRole('admin', 'moderator', 'finance')
+
+  await assert.doesNotReject(() =>
+    guard({ authUser: { id: '1', role: 'finance', twoFactorEnabled: false } }),
+  )
+  await assert.rejects(
+    () => guard({ authUser: { id: '2', role: 'moderator', twoFactorEnabled: false } }),
+    { code: 'two_factor_enrollment_required' },
+  )
+  await assert.doesNotReject(() =>
+    guard({ authUser: { id: '2', role: 'moderator', twoFactorEnabled: true } }),
+  )
 })

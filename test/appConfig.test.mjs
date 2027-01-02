@@ -4,6 +4,7 @@ import test, { after, before } from 'node:test'
 import { buildApp } from '../src/app.js'
 import { closePool, query } from '../src/db/pool.js'
 import { compareSemver, evaluateAppVersion, invalidateAppConfigCache } from '../src/lib/appVersion.js'
+import { totpFor } from '../src/lib/twoFactor.js'
 
 const ORIGIN = 'http://localhost:5173'
 const runId = randomUUID().slice(0, 8)
@@ -73,6 +74,8 @@ test('compareSemver and evaluateAppVersion classify ok, soft, force and maintena
 
   const cfg = { minSupportedVersion: '1.2.0', latestVersion: '1.5.0', maintenance: false }
   assert.equal(evaluateAppVersion(cfg, '1.1.9'), 'force')
+  assert.equal(evaluateAppVersion(cfg, undefined, { requireVersion: true }), 'force')
+  assert.equal(evaluateAppVersion({ minSupportedVersion: '0.1.0', latestVersion: '1.0.0', maintenance: false }, undefined, { requireVersion: true }), 'ok')
   assert.equal(evaluateAppVersion(cfg, '1.2.0'), 'soft')
   assert.equal(evaluateAppVersion(cfg, '1.4.9'), 'soft')
   assert.equal(evaluateAppVersion(cfg, '1.5.0'), 'ok')
@@ -90,6 +93,46 @@ test('admin manages app config, public endpoint reports status, and 426/503 gate
     payload: { latestVersion: '2.0.0' },
   })
   assert.equal(forbidden.statusCode, 403)
+
+  // بدون step-up، حتی admin هم 403 step_up_required می‌گیرد.
+  const needsStepUp = await app.inject({
+    method: 'PATCH',
+    url: '/api/admin/app-config/ios',
+    headers: { origin: ORIGIN, 'x-csrf-token': adminCsrf },
+    cookies: { tillsamans_sid: adminCookie, tillsamans_csrf: adminCsrf },
+    payload: { latestVersion: '2.0.0' },
+  })
+  assert.equal(needsStepUp.statusCode, 403)
+  assert.equal(needsStepUp.json().code, 'step_up_required')
+
+  const setup2fa = await app.inject({
+    method: 'POST',
+    url: '/api/auth/2fa/setup',
+    headers: { origin: ORIGIN, 'x-csrf-token': adminCsrf },
+    cookies: { tillsamans_sid: adminCookie, tillsamans_csrf: adminCsrf },
+  })
+  assert.equal(setup2fa.statusCode, 200, setup2fa.body)
+  const twoFaSecret = setup2fa.json().secret
+  const nowMs = Date.now()
+  const enable2fa = await app.inject({
+    method: 'POST',
+    url: '/api/auth/2fa/enable',
+    headers: { origin: ORIGIN, 'x-csrf-token': adminCsrf },
+    cookies: { tillsamans_sid: adminCookie, tillsamans_csrf: adminCsrf },
+    payload: { code: totpFor(twoFaSecret).generate({ timestamp: nowMs - 30_000 }) },
+  })
+  assert.equal(enable2fa.statusCode, 200, enable2fa.body)
+  adminCookie = enable2fa.cookies.find((c) => c.name === 'tillsamans_sid')?.value ?? adminCookie
+  adminCsrf = enable2fa.cookies.find((c) => c.name === 'tillsamans_csrf')?.value ?? adminCsrf
+
+  const stepUpRes = await app.inject({
+    method: 'POST',
+    url: '/api/auth/step-up',
+    headers: { origin: ORIGIN, 'x-csrf-token': adminCsrf },
+    cookies: { tillsamans_sid: adminCookie, tillsamans_csrf: adminCsrf },
+    payload: { password: PASSWORD, code: totpFor(twoFaSecret).generate({ timestamp: nowMs }) },
+  })
+  assert.equal(stepUpRes.statusCode, 200, stepUpRes.body)
 
   // حداقل نسخه بالاتر از آخرین نسخه رد می‌شود.
   const badRange = await app.inject({

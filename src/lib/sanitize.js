@@ -39,6 +39,23 @@ export function sanitizeHttpUrl(value) {
   return sanitizePlainText(value).replace(/\s+/g, '')
 }
 
+/**
+ * اعتبارسنجی دقیق نشانی http(s): پارس واقعی با URL، رد کردن userinfo
+ * (`https://trusted.com@evil.com`) و الزام هاست معتبر.
+ */
+export function isSafeHttpUrl(value) {
+  if (typeof value !== 'string' || !value || /\s/.test(value)) return false
+  try {
+    const parsed = new URL(value)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    if (!parsed.hostname) return false
+    if (parsed.username || parsed.password) return false
+    return true
+  } catch {
+    return false
+  }
+}
+
 // نام نمایشی: حروف (فارسی/لاتین)، اعراب، نیم‌فاصله، رقم، فاصله و چند نشانه امن.
 export const DISPLAY_NAME_PATTERN = /^[\p{L}\p{M}\u200C\d .'’_-]{2,60}$/u
 export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/

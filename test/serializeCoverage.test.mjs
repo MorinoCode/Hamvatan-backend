@@ -8,7 +8,6 @@ import {
   toAdminAdvertiser,
   toAdminBusiness,
   toAdminCampaign,
-  toAdminClassified,
   toAdminContentReport,
   toAdminJob,
   toAdminListing,

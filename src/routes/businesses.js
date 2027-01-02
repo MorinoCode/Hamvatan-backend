@@ -8,12 +8,10 @@ import { recordSearchQuery } from '../lib/searchStats.js'
 import { toBusinessItem } from '../lib/serialize.js'
 import { PUBLIC_REVALIDATE } from '../lib/httpCache.js'
 import { movedSlugPath } from '../lib/slugHistory.js'
+import { registerBusinessSubmissionRoute } from './businessesSubmit.js'
 
-// دایرکتوری کسب‌وکارهای معرفی‌شده. شرط «منتشرشده + تاریخ انتشار» در ویو
-// `published_businesses` است تا این منطق جای دیگری تکرار نشود.
+// دایرکتوری کسب‌وکارهای معرفی‌شده. شرط «منتشرشده + تاریخ انتشار» در ویو `published_businesses` است.
 
-// ستون‌های مشترک؛ `description` پارامتر است چون فهرست فقط برش کوتاه متن را
-// می‌خواند (کارت حداکثر ۳ خط نشان می‌دهد) و متن کامل در صفحهٔ پروفایل می‌ماند.
 const COLUMNS = (description) => `
   b.id, b.slug, b.name, b.tagline, ${description} AS description,
   b.website_url, b.logo_url, b.contact_email, b.contact_phone,
@@ -21,22 +19,20 @@ const COLUMNS = (description) => `
   b.category_slug, b.category_name, b.city_slug, b.city_name
 `
 
-// فهرست: ۲۴۰ نویسهٔ اول کافی است (کارت ۳ خط clamp دارد)؛ صفحهٔ ۲۰/۵۰ آیتمی
-// این‌طور متن معرفی کامل ۵۰ کسب‌وکار را حمل نمی‌کند.
 const LIST_COLUMNS = COLUMNS('left(b.description, 240)')
-// جزئیات: متن کامل برای پاراگراف‌های پروفایل.
-const DETAIL_COLUMNS = COLUMNS('b.description')
+const DETAIL_COLUMNS = `${COLUMNS('b.description')},
+  b.address, b.maps_url, b.opening_hours, b.instagram_url, b.telegram_url`
 
 export async function businessesRoutes(app) {
-  // انتشار/ویرایش از پنل باید فوراً روی سایت دیده شود؛ پس مرورگر نسخه قدیمی را
-  // بدون اعتبارسنجی دوباره استفاده نمی‌کند (مثل تبلیغات).
-  app.addHook('onSend', async (_request, reply) => {
-    reply.header('Cache-Control', PUBLIC_REVALIDATE)
+  app.addHook('onSend', async (request, reply) => {
+    if (reply.getHeader('cache-control')) return
+    if ((request.method === 'GET' || request.method === 'HEAD') && reply.statusCode === 200) {
+      reply.header('Cache-Control', PUBLIC_REVALIDATE)
+    } else if (reply.statusCode >= 500) {
+      reply.header('Cache-Control', 'no-store')
+    }
   })
 
-  // keyset با سه کلید: تأییدشده‌ها اول، سپس جدیدترین انتشار، سپس id.
-  // published_at می‌تواند تهی باشد؛ تهی مثل -infinity انتها می‌آید و در cursor
-  // با NULL_PUBLISHED_AT نشان داده می‌شود.
   const VERIFIED_ORDER = 'CASE WHEN b.is_verified THEN 1 ELSE 0 END'
   const PUBLISHED_ORDER = "coalesce(b.published_at, '-infinity'::timestamptz)"
 
@@ -53,12 +49,7 @@ export async function businessesRoutes(app) {
       params.push(city)
       conditions.push(`b.city_slug = $${params.length}`)
     }
-    // جست‌وجوی دایرکتوری روی نام + تگ‌لاین + متن معرفی، با همان قرارداد سه
-    // فهرست دیگر: `search_vector` (migration 036) برای تطبیق پیشوندی و ترتیب
-    // ارتباطی، و ILIKE روی عبارت کامل برای «وسط واژه»/غلط تایپی که tsvector
-    // نمی‌گیرد (ایندکس trgm در migration 024). هر دو شرط OR می‌شوند تا هیچ
-    // تطبیقی که قبلاً کار می‌کرد از دست نرود. کاراکترهای `%`/`_`/`\` با
-    // likeContains فرار شده‌اند و ESCAPE پیش‌فرض Postgres همان `\` است.
+
     const search = q ? buildSearch(q) : null
     let scoreSql = null
     let tsIndex = 0
@@ -71,19 +62,16 @@ export async function businessesRoutes(app) {
       params.push(search.like)
       likeIndex = params.length
       conditions.push(
-        `(${searchable} ILIKE $${likeIndex}
+        `(${searchable} ILIKE $${likeIndex} ESCAPE '\\'
           OR b.search_vector @@ to_tsquery('simple', $${tsIndex}))`,
       )
     }
-    // شمارش اختیاری برای صفحه‌های دسته×شهر. فهرست عادی total نمی‌فرستد؛
-    // شمارش فقط با `includeTotal=1` و پیش از پارامتر خام scoreSql و cursor اجرا می‌شود.
+
     const filterConditions = [...conditions]
     const filterParams = [...params]
     if (search) {
       params.push(q)
       rawIndex = params.length
-      // نام وزن اصلی را دارد؛ تگ‌لاین پاداش کوچک می‌گیرد تا «خدمات» در تگ‌لاین
-      // بالاتر از تطبیق فقط-متن بیاید (همان ترتیبی که تست‌ها قفل کرده‌اند).
       scoreSql = relevanceScore({
         vector: 'b.search_vector',
         title: 'b.name',
@@ -121,8 +109,10 @@ export async function businessesRoutes(app) {
 
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
     params.push(limit + 1)
+    const includeTotal = request.query?.includeTotal === '1'
+    const filterWhere = filterConditions.length ? `WHERE ${filterConditions.join(' AND ')}` : ''
 
-    const { rows } = await query(
+    const listPromise = query(
       `SELECT ${LIST_COLUMNS}${scoreSql ? `, ${scoreSql} AS score` : ''}
          FROM published_businesses b
         ${where}
@@ -130,6 +120,14 @@ export async function businessesRoutes(app) {
         LIMIT $${params.length}`,
       params,
     )
+    const countPromise = includeTotal
+      ? query(
+          `SELECT count(*)::int AS total FROM published_businesses b ${filterWhere}`,
+          filterParams,
+        )
+      : null
+
+    const [{ rows }, countResult] = await Promise.all([listPromise, countPromise])
 
     const page = keysetResponse(rows, {
       limit,
@@ -139,24 +137,14 @@ export async function businessesRoutes(app) {
         : (row) => publishedAtCursor(row, row.is_verified ? 1 : 0),
     })
 
-    // آمار «جست‌وجوی بینتیجه» فقط برای صفحهٔ اول ثبت می‌شود؛ صفحه‌های بعدی
-    // ادامهٔ همان جست‌وجو هستند و نباید شمارنده را چند برابر کنند.
     if (search && !cursor) {
       void recordSearchQuery({ scope: 'businesses', term: q, category, zero: rows.length === 0 })
     }
 
-    if (request.query?.includeTotal !== '1') return page
-
-    const filterWhere = filterConditions.length ? `WHERE ${filterConditions.join(' AND ')}` : ''
-    const { rows: counts } = await query(
-      `SELECT count(*)::int AS total FROM published_businesses b ${filterWhere}`,
-      filterParams,
-    )
-    // count(*) بدون GROUP BY همیشه یک ردیف دارد.
-    return { ...page, total: counts[0].total }
+    if (!countResult) return page
+    return { ...page, total: countResult.rows[0].total }
   })
 
-  // شناسه در URL فقط slug است؛ شناسه عددی برای پنل/ادمین است.
   app.get('/:slug', async (request) => {
     const value = String(request.params.slug)
     const byId = isNumericId(value)
@@ -174,7 +162,6 @@ export async function businessesRoutes(app) {
 
     const row = rows[0]
     if (!row) {
-      // نشانی قدیمی کسب‌وکار (slug در پنل ویرایش می‌شود) → نشانی فعلی برای ۳۰۱.
       const movedTo = byId ? null : await movedSlugPath('business', value)
       if (movedTo) {
         throw new HttpError(404, 'این کسب‌وکار نشانی تازه‌ای دارد', {
@@ -187,4 +174,6 @@ export async function businessesRoutes(app) {
 
     return toBusinessItem(row)
   })
+
+  registerBusinessSubmissionRoute(app)
 }

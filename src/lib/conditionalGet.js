@@ -20,17 +20,33 @@ import { createHash } from 'node:crypto'
 const CONDITIONAL_METHODS = new Set(['GET', 'HEAD'])
 const SENSITIVE_URL_PREFIXES = [
   '/api/auth',
+  '/api/admin',
+  '/api/my',
+  '/api/bookmarks',
   '/api/ad-reports',
   '/api/alerts',
   '/api/ad-requests/status',
+  '/api/jobs/status',
+  '/api/classifieds/status',
+  '/api/push',
+  '/api/ingest',
   '/api/health',
   '/api/metrics',
   '/api/app-config',
 ]
 
 function isSensitiveUrl(rawUrl) {
-  const clean = String(rawUrl ?? '').split('?')[0]
-  return SENSITIVE_URL_PREFIXES.some((prefix) => clean.startsWith(prefix))
+  const pathOnly = String(rawUrl ?? '').split('?')[0]
+  let decoded = pathOnly
+  try {
+    decoded = decodeURIComponent(pathOnly)
+  } catch {
+    decoded = pathOnly
+  }
+  const normalized = decoded.replace(/\/{2,}/g, '/').toLowerCase()
+  return SENSITIVE_URL_PREFIXES.some(
+    (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`),
+  )
 }
 
 function cacheControlOf(reply) {

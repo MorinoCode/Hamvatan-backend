@@ -12,24 +12,6 @@ export function loginThrottleKey(email) {
   return createHash('sha256').update(String(email ?? '').trim().toLowerCase()).digest('hex')
 }
 
-/**
- * قفل نمایی: پنج شکست اول = پنجره‌ی پایه، هر پنج شکست بعدی دو برابر، با سقف.
- * خروجی دقیقه است.
- */
-export function lockMinutesFor({
-  failures,
-  maxFailedLogins = config.auth.maxFailedLogins,
-  baseMinutes = config.auth.lockMinutes,
-  maxMinutes = config.auth.maxLockMinutes,
-}) {
-  const threshold = Math.max(1, Math.trunc(maxFailedLogins))
-  if (failures < threshold) return 0
-
-  const tier = Math.floor((failures - threshold) / threshold)
-  const minutes = baseMinutes * 2 ** Math.max(0, tier)
-  return Math.min(Math.max(1, Math.trunc(maxMinutes)), Math.max(1, Math.trunc(minutes)))
-}
-
 /** تأخیر تدریجی پاسخ: تلاش‌های پیاپی کند می‌شوند، کاربر عادی نه. */
 export function progressiveDelayMs({
   failures,

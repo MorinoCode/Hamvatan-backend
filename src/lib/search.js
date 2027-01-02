@@ -40,7 +40,7 @@ export function relevanceScore({ vector, title, tsIndex, rawIndex, likeIndex, bo
   return `round((
     coalesce(ts_rank_cd(${vector}, to_tsquery('simple', $${tsIndex})), 0)
     + 0.6 * similarity(${title}, $${rawIndex})
-    + CASE WHEN ${title} ILIKE $${likeIndex} THEN 0.15 ELSE 0 END
+    + CASE WHEN ${title} ILIKE $${likeIndex} ESCAPE '\\' THEN 0.15 ELSE 0 END
     ${bonus}
   )::numeric, 6)`
 }

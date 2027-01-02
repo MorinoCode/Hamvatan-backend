@@ -16,7 +16,7 @@ const DB_TO_SLUG = {
 
 export const CREATIVE_TYPE_LABELS = {
   banner: 'بنر تصویری',
-  'sponsored-card': 'کارت هم‌شکل محتوا',
+  'sponsored-card': 'کارت تبلیغاتی',
   'text-link': 'لینک متنی',
 }
 

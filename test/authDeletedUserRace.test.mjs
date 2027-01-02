@@ -70,7 +70,7 @@ async function enableTwoFactor(email, cookie) {
   secrets[email] = setup.body.secret
   const enabled = await api('POST', '/api/auth/2fa/enable', {
     cookie,
-    body: { code: totpFor(setup.body.secret, email).generate() },
+    body: { code: totpFor(setup.body.secret, email).generate({ timestamp: Date.now() - 30_000 }) },
   })
   assert.equal(enabled.status, 200, JSON.stringify(enabled.body))
   return enabled.headers?.['set-cookie'] ? cookieOf(enabled) : cookie
@@ -171,7 +171,7 @@ test('a session lost before the step-up write answers 401 instead of pretending 
   secrets[EMAILS.session] = setup.body.secret
   const enabled = await api('POST', '/api/auth/2fa/enable', {
     cookie: cookies.session,
-    body: { code: totpFor(setup.body.secret, EMAILS.session).generate() },
+    body: { code: totpFor(setup.body.secret, EMAILS.session).generate({ timestamp: Date.now() - 30_000 }) },
   })
   assert.equal(enabled.status, 200, JSON.stringify(enabled.body))
   cookies.session = enabled.headers?.['set-cookie'] ? cookieOf(enabled) : cookies.session

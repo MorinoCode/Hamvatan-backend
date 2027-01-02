@@ -4,7 +4,8 @@ import test, { after, before } from 'node:test'
 import { buildApp } from '../src/app.js'
 import { closePool, query } from '../src/db/pool.js'
 import { decryptBuffer, encryptBuffer } from '../src/lib/backup.js'
-import { CSRF_COOKIE, CSRF_HEADER, createCsrfToken, isBoundCsrfToken } from '../src/lib/csrf.js'
+import { createCsrfToken, isBoundCsrfToken } from '../src/lib/csrf.js'
+import { totpFor } from '../src/lib/twoFactor.js'
 import { csvCell } from '../src/lib/csv.js'
 import { isPublicAddress } from '../src/lib/ingestImage.js'
 import { detectImage } from '../src/lib/imageFile.js'
@@ -15,6 +16,7 @@ import { registerLoginFailure } from '../src/lib/loginThrottle.js'
 import { metricsTokenMatches, recordSecurityEvent, resetMetrics, securityBurstsInWindow } from '../src/lib/metrics.js'
 import { SENSITIVE_TEMPLATES } from '../src/lib/outbox.js'
 import { normalizeAddressForRateLimit } from '../src/lib/rateLimitKey.js'
+import { isSafeHttpUrl } from '../src/lib/sanitize.js'
 import { redactSecrets } from '../src/lib/secrets.js'
 import { parseTrustProxy } from '../src/lib/trustProxy.js'
 
@@ -271,4 +273,270 @@ test('lifecycle s019/s020: recordAudit redacts secrets and /health/ready sends n
   const ready = await app.inject({ method: 'GET', url: '/api/health/ready' })
   assert.match(String(ready.headers['cache-control'] ?? ''), /no-store/)
   assert.match(String(ready.headers['vary'] ?? ''), /X-Metrics-Token/i)
+})
+
+test('VULN-004: cross-user push subscription takeover and ownership overwrite are blocked', async () => {
+  const user2Email = `sec-user2-${runId}@example.test`
+  const user2 = await signupVerified(user2Email, 'member')
+  const user1 = await app.inject({
+    method: 'POST',
+    url: '/api/auth/login',
+    headers: { origin: ORIGIN },
+    remoteAddress: '203.0.113.243',
+    payload: { email: USER_EMAIL, password: PASSWORD },
+  })
+  assert.equal(user1.statusCode, 200, user1.body)
+  const rawU1 = user1.headers['set-cookie']
+  const user1Cookie = (Array.isArray(rawU1) ? rawU1[0] : rawU1).split(';')[0]
+  const deviceToken = `sec-idor-token-${runId}-1234567890`
+  let subId = null
+
+  try {
+    // User 1 registers a native subscription bound to userId
+    const sub1 = await app.inject({
+      method: 'POST',
+      url: '/api/push/subscribe',
+      headers: { origin: ORIGIN, cookie: user1Cookie },
+      remoteAddress: '203.0.113.243',
+      payload: {
+        platform: 'ios',
+        deviceToken,
+        preferences: [{ channel: 'news' }],
+      },
+    })
+    assert.equal(sub1.statusCode, 200, sub1.body)
+    const body1 = sub1.json()
+    subId = body1.subscriptionId
+
+    // User 2 tries to hijack the same deviceToken without manageSecret -> 403
+    const hijackSub = await app.inject({
+      method: 'POST',
+      url: '/api/push/subscribe',
+      headers: { origin: ORIGIN, cookie: user2.cookie },
+      remoteAddress: '203.0.113.244',
+      payload: {
+        platform: 'ios',
+        deviceToken,
+        preferences: [{ channel: 'job' }],
+      },
+    })
+    assert.equal(hijackSub.statusCode, 403, hijackSub.body)
+
+    // Unauthenticated guest tries to recover manageSecret of a user-owned native subscription -> 403
+    const guestRecover = await app.inject({
+      method: 'POST',
+      url: '/api/push/subscribe',
+      remoteAddress: '203.0.113.245',
+      payload: {
+        platform: 'ios',
+        deviceToken,
+        preferences: [{ channel: 'job' }],
+      },
+    })
+    assert.equal(guestRecover.statusCode, 403, guestRecover.body)
+
+    // User 2 with leaked manageSecret still cannot hijack User 1's ownership via PATCH
+    const hijackPref = await app.inject({
+      method: 'PATCH',
+      url: '/api/push/preferences',
+      headers: { origin: ORIGIN, cookie: user2.cookie },
+      remoteAddress: '203.0.113.244',
+      payload: {
+        subscriptionId: subId,
+        manageSecret: body1.manageSecret,
+        preferences: [{ channel: 'classified' }],
+      },
+    })
+    assert.equal(hijackPref.statusCode, 403, hijackPref.body)
+
+    const { rows } = await query('SELECT user_id FROM push_subscriptions WHERE id = $1', [subId])
+    assert.equal(String(rows[0].user_id), userId)
+  } finally {
+    if (subId) await query('DELETE FROM push_subscriptions WHERE id = $1', [subId])
+    await query('DELETE FROM user_sessions WHERE user_id = $1', [user2.id])
+    await query('DELETE FROM users WHERE id = $1', [user2.id])
+  }
+})
+
+test('VULN-005: authenticated multipart/form-data POST without valid CSRF token is rejected', async () => {
+  const boundary = '----HamVatanCsrfBoundary'
+  const body =
+    `--${boundary}\r\n` +
+    `Content-Disposition: form-data; name="file"; filename="x.png"\r\n` +
+    `Content-Type: image/png\r\n\r\n` +
+    `not-really-used\r\n` +
+    `--${boundary}--\r\n`
+
+  const res = await app.inject({
+    method: 'POST',
+    url: '/api/admin/push/broadcast',
+    headers: {
+      origin: ORIGIN,
+      cookie: adminCookie,
+      'content-type': `multipart/form-data; boundary=${boundary}`,
+    },
+    payload: body,
+  })
+  assert.equal(res.statusCode, 403, res.body)
+  assert.equal(res.json().code, 'csrf_token_invalid')
+})
+
+test('VULN-007: /2fa/enable blocks immediate TOTP replay on /step-up and /2fa/disable blocks unconfirmed setup', async () => {
+  const mfaEmail = `sec-mfa-${runId}@example.test`
+  const mfaUser = await signupVerified(mfaEmail, 'member')
+  try {
+    const setup = await app.inject({
+      method: 'POST',
+      url: '/api/auth/2fa/setup',
+      headers: { origin: ORIGIN, cookie: mfaUser.cookie },
+      remoteAddress: '203.0.113.246',
+    })
+    assert.equal(setup.statusCode, 200, setup.body)
+    const { secret } = setup.json()
+
+    // Unconfirmed 2FA setup cannot be disabled before /2fa/enable
+    const disableBeforeEnable = await app.inject({
+      method: 'POST',
+      url: '/api/auth/2fa/disable',
+      headers: { origin: ORIGIN, cookie: mfaUser.cookie },
+      remoteAddress: '203.0.113.246',
+      payload: { password: PASSWORD, code: totpFor(secret, mfaEmail).generate() },
+    })
+    assert.equal(disableBeforeEnable.statusCode, 409, disableBeforeEnable.body)
+
+    const nowMs = Date.now()
+    const codeNow = totpFor(secret, mfaEmail).generate({ timestamp: nowMs })
+    const enable = await app.inject({
+      method: 'POST',
+      url: '/api/auth/2fa/enable',
+      headers: { origin: ORIGIN, cookie: mfaUser.cookie },
+      remoteAddress: '203.0.113.246',
+      payload: { code: codeNow },
+    })
+    assert.equal(enable.statusCode, 200, enable.body)
+    const rawNew = enable.headers['set-cookie']
+    const rotatedCookie = (Array.isArray(rawNew) ? rawNew[0] : rawNew).split(';')[0]
+
+    // Immediate replay of the exact same TOTP code on /step-up must fail
+    const replay = await app.inject({
+      method: 'POST',
+      url: '/api/auth/step-up',
+      headers: { origin: ORIGIN, cookie: rotatedCookie },
+      remoteAddress: '203.0.113.246',
+      payload: { password: PASSWORD, code: codeNow },
+    })
+    assert.equal(replay.statusCode, 401, replay.body)
+
+    // Next TOTP step (+30s, within window: 1) succeeds
+    const codeNext = totpFor(secret, mfaEmail).generate({ timestamp: nowMs + 30_000 })
+    const stepUpOk = await app.inject({
+      method: 'POST',
+      url: '/api/auth/step-up',
+      headers: { origin: ORIGIN, cookie: rotatedCookie },
+      remoteAddress: '203.0.113.246',
+      payload: { password: PASSWORD, code: codeNext },
+    })
+    assert.equal(stepUpOk.statusCode, 200, stepUpOk.body)
+  } finally {
+    await query('DELETE FROM user_recovery_codes WHERE user_id = $1', [mfaUser.id])
+    await query('DELETE FROM user_sessions WHERE user_id = $1', [mfaUser.id])
+    await query('DELETE FROM users WHERE id = $1', [mfaUser.id])
+  }
+})
+
+test('VULN-008: /admin/push/broadcast rejects protocol-relative targetUrl and enqueuePushEvent sanitizes imageUrl', async () => {
+  const badBroadcast = await app.inject({
+    method: 'POST',
+    url: '/api/admin/push/broadcast',
+    headers: { origin: ORIGIN, cookie: adminCookie, 'content-type': 'application/json' },
+    payload: JSON.stringify({
+      title: `Broadcast Bad Target ${runId}`,
+      body: 'تست آدرس نامعتبر برای پوش همگانی',
+      targetUrl: '//evil.example/phish',
+    }),
+  })
+  assert.equal(badBroadcast.statusCode, 422, badBroadcast.body)
+
+  const createdBadImg = await enqueuePushEvent(
+    { query },
+    {
+      entityType: 'broadcast',
+      entityId: null,
+      triggerKind: 'broadcast',
+      channel: 'news',
+      pushScope: 'urgent',
+      title: `Push Image Sanitize ${runId}`,
+      body: 'Bad image URL must be stripped',
+      targetUrl: '/news',
+      imageUrl: 'javascript:alert(1)',
+    },
+  )
+  const createdGoodImg = await enqueuePushEvent(
+    { query },
+    {
+      entityType: 'broadcast',
+      entityId: null,
+      triggerKind: 'broadcast',
+      channel: 'news',
+      pushScope: 'urgent',
+      title: `Push Image Safe ${runId}`,
+      body: 'Safe media path preserved',
+      targetUrl: '/news',
+      imageUrl: '/api/media/abc123',
+    },
+  )
+  const { rows: r1 } = await query('SELECT image_url FROM push_events WHERE id = $1', [createdBadImg.id])
+  const { rows: r2 } = await query('SELECT image_url FROM push_events WHERE id = $1', [createdGoodImg.id])
+  assert.equal(r1[0].image_url, null)
+  assert.equal(r2[0].image_url, '/api/media/abc123')
+})
+
+test('SAN-01/SAN-02/SQL-01: isSafeHttpUrl blocks credential smuggling, NUL bytes return 400, and SQLi search stays safe', async () => {
+  assert.equal(isSafeHttpUrl('https://hamvatan.se/news'), true)
+  assert.equal(isSafeHttpUrl('http://example.com'), true)
+  assert.equal(isSafeHttpUrl('https://hamvatan.se@evil.example/phish'), false)
+  assert.equal(isSafeHttpUrl('https://user:pass@example.com'), false)
+  assert.equal(isSafeHttpUrl('https://'), false)
+  assert.equal(isSafeHttpUrl('javascript:alert(1)'), false)
+
+  // Encoded NUL byte in URL or NUL byte in JSON object key is rejected cleanly with 400
+  const nulUrl = await app.inject({
+    method: 'GET',
+    url: '/api/news/test%00slug',
+  })
+  assert.equal(nulUrl.statusCode, 400, nulUrl.body)
+
+  const nulKeyBody = await app.inject({
+    method: 'POST',
+    url: '/api/chat',
+    headers: { origin: ORIGIN, 'content-type': 'application/json' },
+    remoteAddress: '198.51.100.221',
+    payload: JSON.stringify({ 'mess\u0000age': 'hello' }),
+  })
+  assert.equal(nulKeyBody.statusCode, 400, nulKeyBody.body)
+
+  // Ad request rejects credential-smuggling targetUrl with 422
+  const badUrlReq = await app.inject({
+    method: 'POST',
+    url: '/api/ad-requests',
+    headers: { origin: ORIGIN, 'content-type': 'application/json' },
+    remoteAddress: '198.51.100.222',
+    payload: JSON.stringify({
+      advertiserName: 'Test Co',
+      contactName: 'Ali',
+      contactEmail: 'ali@example.test',
+      targetUrl: 'https://hamvatan.se@evil.example/x',
+    }),
+  })
+  assert.equal(badUrlReq.statusCode, 422, badUrlReq.body)
+
+  // SQLi and wildcard characters in public search return 200 safely without SQL errors
+  for (const q of ["' OR 1=1 --", '100%_test\\slash', 'Robert\'); DROP TABLE users;--']) {
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/news?q=${encodeURIComponent(q)}`,
+    })
+    assert.equal(res.statusCode, 200, `SQLi/wildcard search failed for ${q}: ${res.body}`)
+    assert.ok(Array.isArray(res.json().items))
+  }
 })

@@ -4,7 +4,6 @@ import { HttpError } from './httpError.js'
 
 const ALGORITHM = 'RS256'
 const TOKEN_TTL_SECONDS = 60 * 60 // 1 hour for email links
-const MANAGE_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60 // 30 days for management tokens
 
 // Load private/public keys from config (in production, use proper key management)
 function getPrivateKey() {
@@ -55,6 +54,11 @@ export function verifyManageToken(token) {
   const signingInput = `${headerB64}.${payloadB64}`
 
   try {
+    const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString())
+    if (header?.alg !== ALGORITHM || header?.typ !== 'JWT') {
+      return { valid: false, error: 'Invalid token header' }
+    }
+
     const verify = createVerify('RSA-SHA256')
     verify.update(signingInput)
     const valid = verify.verify(getPublicKey(), signature, 'base64url')
@@ -86,35 +90,4 @@ export function generateEmailManageToken(listingId, kind, contactEmail) {
     type: 'email_manage_link',
     exp: Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS,
   })
-}
-
-/**
- * Generate a long-lived management token (30 days TTL).
- * @param {string} listingId
- * @param {'job'|'classified'} kind
- * @returns {string}
- */
-export function generateManagementToken(listingId, kind) {
-  return signManageToken({
-    sub: listingId,
-    kind,
-    type: 'management',
-    exp: Math.floor(Date.now() / 1000) + MANAGE_TOKEN_TTL_SECONDS,
-  })
-}
-
-/**
- * Exchange an email manage link token for a new management token.
- * @param {string} emailToken
- * @returns {{ valid: boolean; managementToken?: string; error?: string }}
- */
-export function exchangeEmailTokenForManagementToken(emailToken) {
-  const result = verifyManageToken(emailToken)
-  if (!result.valid) return { valid: false, error: result.error }
-
-  const payload = result.payload
-  if (payload.type !== 'email_manage_link') return { valid: false, error: 'Invalid token type' }
-
-  const managementToken = generateManagementToken(payload.sub, payload.kind)
-  return { valid: true, managementToken }
 }

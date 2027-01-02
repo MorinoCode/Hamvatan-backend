@@ -316,6 +316,11 @@ test('an unknown sitemap section is a clean 404', async () => {
   const response = await apiGet('/api/sitemap/nope')
   assert.equal(response.statusCode, 404)
   assert.equal(response.json().code, 'not_found')
+  assert.equal(response.headers['cache-control'], 'no-store')
+
+  const ok = await apiGet('/api/sitemap/news')
+  assert.equal(ok.statusCode, 200)
+  assert.equal(ok.headers['cache-control'], 'public, max-age=600, stale-while-revalidate=3600')
 })
 
 test('job, classified and business category feeds list only active categories with content', async () => {

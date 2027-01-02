@@ -110,7 +110,6 @@ test('در سقف‌های تنگ، بلوک از سقف بزرگ‌تر نیس�
     for (let index = 0; index < max + 1; index += 1) {
       currents.push((await increment(store, 'user', max)).current)
     }
-    const row = await storedHits(namespace, 'user')
     t.diagnostic(`سقف ${max}: اولین شمارش = ${currents[0]}، درخواست ${max + 1} = ${currents.at(-1)}`)
 
     assert.equal(currents[0], 1, 'درخواست اول ۴۲۹ نمی‌گیرد')

@@ -71,6 +71,16 @@ test('saved_alert_welcome falls back to the generic filter label', () => {
   assert.match(rendered.text, /\/alerts\//)
 })
 
+test('manage_link template renders subject and URL, and returns null when URL is missing', () => {
+  assert.equal(renderNotification({ template: 'manage_link', payload: {} }), null)
+  const rendered = renderNotification({
+    template: 'manage_link',
+    payload: { manageUrl: 'https://hamvatan.se/post-ad/status/job/tok123' },
+  })
+  assert.match(rendered.subject, /لینک مدیریت آگهی/)
+  assert.match(rendered.text, /https:\/\/hamvatan\.se\/post-ad\/status\/job\/tok123/)
+})
+
 test('saved_alert returns null without items and renders the more/fallback variants', () => {
   assert.equal(renderNotification({ template: 'saved_alert', payload: { items: [] } }), null)
   assert.equal(renderNotification({ template: 'saved_alert', payload: {} }), null)
