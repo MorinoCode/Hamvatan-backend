@@ -70,6 +70,7 @@ export async function adReportsRoutes(app) {
     // لینک ممکن است باطل شود؛ پاسخ نباید در مرورگر یا پروکسی کش شود.
     reply.header('Cache-Control', 'no-store')
     reply.header('X-Robots-Tag', 'noindex, nofollow')
+    reply.header('Vary', 'Accept')
   })
 
   app.get(

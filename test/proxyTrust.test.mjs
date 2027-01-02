@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import Fastify from 'fastify'
-import { parseTrustProxy, trustsForwardedFor } from '../src/lib/trustProxy.js'
+import { parseTrustProxy } from '../src/lib/trustProxy.js'
 
 // TRUST_PROXY تعیین می‌کند که IP کلید rate limit از کجا بیاید. اگر «هر XFF را
 // باور کن» باشد، مهاجم با هر درخواست یک IP تازه می‌سازد و سقف ورود/2FA/آپلود
@@ -16,7 +16,6 @@ function ipApp(trustProxy) {
 test('TRUST_PROXY خاموش است مگر صریح تنظیم شود', () => {
   for (const value of [undefined, '', 'false', '0', 'off', 'no', ' OFF ']) {
     assert.equal(parseTrustProxy(value), false)
-    assert.equal(trustsForwardedFor(parseTrustProxy(value)), false)
   }
 })
 
@@ -32,7 +31,6 @@ test('فهرست پروکسی‌های مورد اعتماد پذیرفته و �
   assert.deepEqual(parseTrustProxy('loopback'), ['loopback'])
   assert.deepEqual(parseTrustProxy(' 10.0.0.0/8 , 192.168.10.5 ,, '), ['10.0.0.0/8', '192.168.10.5'])
   assert.deepEqual(parseTrustProxy('2001:db8::/32'), ['2001:db8::/32'])
-  assert.equal(trustsForwardedFor(parseTrustProxy('loopback')), true)
 })
 
 test('مقدار نامعتبر سرور را بالا نمی‌آورد (fail-closed)', () => {

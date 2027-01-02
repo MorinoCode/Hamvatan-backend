@@ -31,6 +31,14 @@ test('database credentials, bearer tokens and public status tokens are redacted'
     maskRequestUrl('/api/ad-requests/status/secret-token'),
     '/api/ad-requests/status/[token]',
   )
+  assert.equal(
+    maskRequestUrl('/verify-email/email-secret-token'),
+    '/verify-email/[token]',
+  )
+  assert.equal(
+    maskRequestUrl('/reset-password/reset-secret-token'),
+    '/reset-password/[token]',
+  )
 })
 
 test('production config refuses default db credentials, http origins and insecure cookies', () => {

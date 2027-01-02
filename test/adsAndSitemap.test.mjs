@@ -81,7 +81,7 @@ after(async () => {
   await closePool()
 })
 
-async function adFixture({ withPlacement = true, status = 'active' } = {}) {
+async function adFixture({ withPlacement = true } = {}) {
   const advertiser = await api('POST', '/api/admin/advertisers', {
     body: { name: `Ads ${runId}`, contactEmail: null, websiteUrl: null },
   })

@@ -12,12 +12,15 @@ import { closePool, query } from '../src/db/pool.js'
 const ORIGIN = 'http://localhost:5173'
 const runId = randomUUID().slice(0, 8)
 const ADMIN_EMAIL = `classifiedsubmit-admin-${runId}@example.test`
+const SUBMITTER_EMAIL = `classifiedsubmit-submitter-${runId}@example.test`
 const MEMBER_EMAIL = `classifiedsubmit-member-${runId}@example.test`
 const CONTACT_EMAIL = `classifiedsubmit-${runId}@example.test`
 const PASSWORD = 'ClassifiedSubmit123'
 
 let app
 let adminCookie
+let submitterCookie
+let submitterId
 
 async function api(method, url, { body, cookie, remoteAddress = '203.0.113.90' } = {}) {
   const fullUrl = url.startsWith('/api/') ? url : `/api${url}`
@@ -70,11 +73,14 @@ before(async () => {
   await query('UPDATE users SET role = $1 WHERE email = $2', ['admin', ADMIN_EMAIL])
   const raw = signup.headers['set-cookie']
   adminCookie = (Array.isArray(raw) ? raw[0] : raw).split(';')[0]
+  submitterCookie = await signupUser(SUBMITTER_EMAIL, 'ثبت‌کننده متفرقه')
+  const { rows: submitters } = await query('SELECT id FROM users WHERE email = $1', [SUBMITTER_EMAIL])
+  submitterId = submitters[0].id
 })
 
 after(async () => {
   await query('DELETE FROM classified_ads WHERE contact_email = $1', [CONTACT_EMAIL])
-  await query('DELETE FROM users WHERE email = ANY($1::text[])', [[ADMIN_EMAIL, MEMBER_EMAIL]])
+  await query('DELETE FROM users WHERE email = ANY($1::text[])', [[ADMIN_EMAIL, SUBMITTER_EMAIL, MEMBER_EMAIL]])
   await app.close()
   await closePool()
 })
@@ -92,8 +98,11 @@ async function signupUser(email, displayName) {
   return (Array.isArray(raw) ? raw[0] : raw).split(';')[0]
 }
 
-test('a guest submits a classified ad stored as pending_review', async () => {
-  const response = await api('POST', '/classifieds', { body: submission() })
+test('an authenticated member submits a classified ad stored as pending_review while guest gets 401', async () => {
+  const guest = await api('POST', '/classifieds', { body: submission(), remoteAddress: '203.0.113.87' })
+  assert.equal(guest.status, 401)
+
+  const response = await api('POST', '/classifieds', { body: submission(), cookie: submitterCookie })
   assert.equal(response.status, 201, JSON.stringify(response.body))
 
   const receipt = response.body
@@ -111,7 +120,7 @@ test('a guest submits a classified ad stored as pending_review', async () => {
   assert.equal(rows.length, 1, 'ردیف در classified_ads ذخیره شد')
   assert.equal(rows[0].status, 'pending_review')
   assert.equal(rows[0].published_at, null, 'پیش از تأیید منتشر نمی‌شود')
-  assert.equal(rows[0].user_id, null, 'ارسال مهمان نویسندهٔ کاربری ندارد')
+  assert.equal(String(rows[0].user_id), String(submitterId), 'آگهی به کاربر واردشده متصل می‌شود')
   assert.equal(Number(rows[0].price_amount), 4500)
   assert.equal(rows[0].price_type, 'fixed')
   assert.equal(rows[0].contact_name, 'آگهی‌دهنده عمومی')
@@ -137,6 +146,7 @@ test('admin approval publishes the submitted classified in the public list', asy
   const title = `آگهی تأییدی ${runId}`
   const created = await api('POST', '/classifieds', {
     body: submission({ title }),
+    cookie: submitterCookie,
     remoteAddress: '203.0.113.91',
   })
   assert.equal(created.status, 201, JSON.stringify(created.body))
@@ -163,7 +173,7 @@ test('admin approval publishes the submitted classified in the public list', asy
   assert.equal(status.body.status, 'active')
 })
 
-test('a tampered guest payload cannot publish or claim an author', async () => {
+test('a tampered payload cannot publish or claim another author', async () => {
   const { rows: admins } = await query('SELECT id FROM users WHERE email = $1', [ADMIN_EMAIL])
   const adminId = admins[0].id
   const title = `آگهی دستکاری‌شده ${runId}`
@@ -184,6 +194,7 @@ test('a tampered guest payload cannot publish or claim an author', async () => {
       slug: 'hacked-slug',
       duplicate_of: null,
     },
+    cookie: submitterCookie,
     remoteAddress: '203.0.113.92',
   })
   assert.equal(response.status, 201, JSON.stringify(response.body))
@@ -199,7 +210,8 @@ test('a tampered guest payload cannot publish or claim an author', async () => {
   const row = rows[0]
   assert.equal(row.status, 'pending_review')
   assert.equal(row.published_at, null, 'تاریخ انتشار بدنه ذخیره نشد')
-  assert.equal(row.user_id, null, 'نویسندهٔ بدنه ذخیره نشد')
+  assert.equal(String(row.user_id), String(submitterId), 'نویسندهٔ بدنه نادیده گرفته شد')
+  assert.notEqual(String(row.user_id), String(adminId))
   assert.equal(row.reviewed_at, null)
   assert.equal(row.reviewed_by, null)
   assert.equal(row.expires_at, null)
@@ -242,9 +254,10 @@ test('a tampered guest payload cannot publish or claim an author', async () => {
   )
 })
 
-test('guest submissions validate fields with field-level errors', async () => {
+test('submissions validate fields with field-level errors', async () => {
   const missingAmount = await api('POST', '/classifieds', {
     body: submission({ priceType: 'fixed', priceAmount: null }),
+    cookie: submitterCookie,
     remoteAddress: '203.0.113.93',
   })
   assert.equal(missingAmount.status, 422)
@@ -252,6 +265,7 @@ test('guest submissions validate fields with field-level errors', async () => {
 
   const badCategory = await api('POST', '/classifieds', {
     body: submission({ categorySlug: 'no-such-category' }),
+    cookie: submitterCookie,
     remoteAddress: '203.0.113.94',
   })
   assert.equal(badCategory.status, 422)
@@ -259,6 +273,7 @@ test('guest submissions validate fields with field-level errors', async () => {
 
   const missingContact = await api('POST', '/classifieds', {
     body: submission({ contactName: '' }),
+    cookie: submitterCookie,
     remoteAddress: '203.0.113.95',
   })
   assert.equal(missingContact.status, 422)
@@ -301,6 +316,7 @@ test('search pagination carries its relevance score into the next cursor page', 
   for (const suffix of ['one', 'two']) {
     const created = await api('POST', '/classifieds', {
       body: submission({ title: `${term} ${suffix}` }),
+      cookie: submitterCookie,
       remoteAddress: '203.0.113.97',
     })
     assert.equal(created.status, 201, JSON.stringify(created.body))

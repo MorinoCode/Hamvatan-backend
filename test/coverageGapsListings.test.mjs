@@ -17,6 +17,8 @@ const jobEmail = `gaps-job-${runId}@example.test`
 const originalJwt = config.jwt
 const uploadedFiles = []
 let app
+let authCookie = ''
+let authUserId = null
 let ipCounter = 0
 
 const nextIp = () => `198.51.100.${(++ipCounter % 250) + 1}`
@@ -26,7 +28,11 @@ function api(method, url, body) {
     method,
     url,
     remoteAddress: nextIp(),
-    headers: { origin: ORIGIN, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+    headers: {
+      origin: ORIGIN,
+      ...(authCookie ? { cookie: authCookie } : {}),
+      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+    },
     ...(body !== undefined ? { payload: JSON.stringify(body) } : {}),
   })
 }
@@ -77,6 +83,17 @@ function pngBuffer(width, height) {
 
 before(async () => {
   app = await buildApp({ logger: false })
+  const signup = await app.inject({
+    method: 'POST',
+    url: '/api/auth/signup',
+    remoteAddress: nextIp(),
+    headers: { origin: ORIGIN },
+    payload: { displayName: 'آزمون شکاف', email: `gaps-auth-${runId}@example.test`, password: 'GapsUser123!' },
+  })
+  assert.equal(signup.statusCode, 201, signup.body)
+  const sid = signup.cookies.find((c) => c.name === config.session.cookieName)?.value
+  authCookie = `${config.session.cookieName}=${sid}`
+  authUserId = signup.json().user.id
 })
 
 // several tests swap config.jwt; restore it even when an assertion fails.
@@ -89,6 +106,7 @@ after(async () => {
   await query('DELETE FROM notification_outbox WHERE recipient = ANY($1::text[])', [[classifiedEmail, jobEmail]])
   await query('DELETE FROM classified_ads WHERE contact_email = $1', [classifiedEmail])
   await query('DELETE FROM job_ads WHERE contact_email = $1', [jobEmail])
+  if (authUserId) await query('DELETE FROM users WHERE id = $1', [authUserId])
   await Promise.all(uploadedFiles.map((file) => unlink(file).catch(() => {})))
   await app?.close()
   await closePool()
@@ -190,7 +208,15 @@ for (const kind of ['classified', 'job']) {
     const exchanged = await api('POST', `${base}/status/email-token/exchange`, { emailToken })
     assert.equal(exchanged.statusCode, 200)
     assert.equal(exchanged.json().expiresIn, '30 days')
-    assert.equal(typeof exchanged.json().token, 'string')
+    assert.match(
+      exchanged.json().token,
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    )
+
+    // توکن جدید (UUID) باید مستقیماً در مسیرهای /status/:token کار کند
+    const fetchedWithNewToken = await api('GET', `${base}/status/${exchanged.json().token}`)
+    assert.equal(fetchedWithNewToken.statusCode, 200)
+    assert.equal(fetchedWithNewToken.json().kind, kind)
 
     // (کلید ۱۰۲۴بیتی تا توکن زیر سقف ۵۰۰ نویسهٔ اسکیما بماند)
     // توکن مدیریت (نه ایمیلی) برای تبادل پذیرفته نمی‌شود.

@@ -1,4 +1,3 @@
-import { z } from 'zod'
 import { HttpError } from './httpError.js'
 import { sanitizePlainText } from './sanitize.js'
 

@@ -18,7 +18,7 @@ import {
   publishedAtCursor,
   scoredCursor,
 } from '../src/lib/paginatedList.js'
-import { hashPassword, SCRYPT_PARAMS, verifyPassword } from '../src/lib/password.js'
+import { hashPassword, verifyPassword } from '../src/lib/password.js'
 import {
   creativeTypeSlug,
   CREATIVE_TYPE_LABELS,
@@ -34,7 +34,7 @@ import {
   stripControlChars,
 } from '../src/lib/sanitize.js'
 import { buildSearch, relevanceScore } from '../src/lib/search.js'
-import { parseTrustProxy, trustsForwardedFor } from '../src/lib/trustProxy.js'
+import { parseTrustProxy } from '../src/lib/trustProxy.js'
 
 after(async () => {
   await closePool()
@@ -106,11 +106,6 @@ test('TRUST_PROXY parser accepts explicit proxies and rejects unsafe or malforme
   assert.throws(() => parseTrustProxy('10.0.0.0/99'), /پیشوند/)
   assert.throws(() => parseTrustProxy('::1/129'), /پیشوند/)
   assert.throws(() => parseTrustProxy('10.0.0.0/x'), /پیشوند/)
-
-  assert.equal(trustsForwardedFor(false), false)
-  assert.equal(trustsForwardedFor(true), true)
-  assert.equal(trustsForwardedFor([]), false)
-  assert.equal(trustsForwardedFor(['loopback']), true)
 })
 
 test('password verification survives malformed hashes and flags old parameters', async () => {

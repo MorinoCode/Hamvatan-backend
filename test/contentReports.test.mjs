@@ -72,6 +72,7 @@ before(async () => {
   moderatorCookie = await signup(MODERATOR_EMAIL, 'ناظر گزارش آزمون', 'moderator')
 
   const classified = await api('POST', '/api/classifieds', {
+    cookie: adminCookie,
     body: {
       title: `آگهی گزارش‌شدنی ${runId}`,
       description: 'توضیح کامل آگهی متفرقه برای آزمون گزارش تخلف',
@@ -397,4 +398,42 @@ test('removing a reported listing is soft, notifies the owner and keeps the row'
 
   const publicDetail = await api('GET', `/api/classifieds/${classifiedSlug}`)
   assert.equal(publicDetail.status, 404)
+})
+
+test('moderator cannot remove reported news or business (admin only)', async () => {
+  const { rows: categories } = await query(
+    'SELECT id FROM business_categories ORDER BY id LIMIT 1',
+  )
+  assert.ok(categories[0], 'دسته کسب‌وکار برای آزمون لازم است')
+  const bizSlug = `report-biz-${runId}`
+  const { rows: bizRows } = await query(
+    `INSERT INTO companies (slug, name, category_id, tagline, is_published, published_at)
+     VALUES ($1, $2, $3, 'توضیح کوتاه', true, now())
+     RETURNING id`,
+    [bizSlug, `کسب‌وکار آزمون ${runId}`, categories[0].id],
+  )
+  const bizId = String(bizRows[0].id)
+
+  try {
+    const reported = await api('POST', '/api/reports', {
+      body: { targetType: 'business', targetId: bizId, reason: 'spam' },
+      remoteAddress: '203.0.113.179',
+    })
+    assert.equal(reported.status, 201, reported.body)
+
+    const { rows: reportRows } = await query(
+      "SELECT id FROM content_reports WHERE target_type = 'business' AND target_id = $1::bigint",
+      [bizId],
+    )
+    assert.ok(reportRows[0]?.id, 'ردیف گزارش کسب‌وکار باید ثبت شده باشد')
+
+    const modRemove = await api('POST', `/api/admin/content-reports/${reportRows[0].id}/resolve`, {
+      body: { action: 'remove', note: 'تلاش ناظر برای برداشتن کسب‌وکار' },
+      cookie: moderatorCookie,
+    })
+    assert.equal(modRemove.status, 403, 'ناظر نباید بتواند کسب‌وکار را بردارد')
+  } finally {
+    await query("DELETE FROM content_reports WHERE target_type = 'business' AND target_id = $1::bigint", [bizId])
+    await query('DELETE FROM companies WHERE id = $1::bigint', [bizId])
+  }
 })

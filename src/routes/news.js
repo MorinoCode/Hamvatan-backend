@@ -25,7 +25,11 @@ export async function newsRoutes(app) {
   // محتوای عمومی است، ولی انتشار/ویرایش از پنل باید در همان رفرش دیده شود؛
   // پس ذخیره مجاز است اما هر بار با ETag اعتبارسنجی می‌شود (۳۰۴ ارزان).
   app.addHook('onSend', async (_request, reply) => {
-    reply.header('Cache-Control', PUBLIC_REVALIDATE)
+    if (reply.statusCode === 200) {
+      reply.header('Cache-Control', PUBLIC_REVALIDATE)
+    } else if (reply.statusCode >= 500) {
+      reply.header('Cache-Control', 'no-store')
+    }
   })
 
   // keyset: ترتیب (published_at DESC, id DESC) با cursor ادامه پیدا می‌کند؛
@@ -55,7 +59,7 @@ export async function newsRoutes(app) {
       likeIndex = params.length
       conditions.push(
         `(v.search_vector @@ to_tsquery('simple', $${tsIndex})
-          OR v.title ILIKE $${likeIndex})`,
+          OR v.title ILIKE $${likeIndex} ESCAPE '\\')`,
       )
       scoreSql = relevanceScore({
         vector: 'v.search_vector',

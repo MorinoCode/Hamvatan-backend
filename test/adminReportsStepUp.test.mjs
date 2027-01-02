@@ -143,14 +143,15 @@ test('reports and CSV export require a fresh step-up', async () => {
   const setup = await api('POST', '/api/auth/2fa/setup')
   assert.equal(setup.status, 200, JSON.stringify(setup.body))
   secret = setup.body.secret
+  const nowMs = Date.now()
   const enabled = await api('POST', '/api/auth/2fa/enable', {
-    body: { code: totpFor(secret, EMAIL).generate() },
+    body: { code: totpFor(secret, EMAIL).generate({ timestamp: nowMs - 30_000 }) },
   })
   assert.equal(enabled.status, 200, JSON.stringify(enabled.body))
   cookie = cookieOf(enabled)
 
   const stepUp = await api('POST', '/api/auth/step-up', {
-    body: { password: PASSWORD, code: totpFor(secret, EMAIL).generate() },
+    body: { password: PASSWORD, code: totpFor(secret, EMAIL).generate({ timestamp: nowMs }) },
   })
   assert.equal(stepUp.status, 200, JSON.stringify(stepUp.body))
 })

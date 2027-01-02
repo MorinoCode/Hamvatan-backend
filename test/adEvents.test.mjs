@@ -118,14 +118,14 @@ test('ارسال تکراری همان بازدید در پنجره‌ی dedupe 
   assert.equal(afterExpiry.json().recorded, true)
 })
 
-test('یک شکست موقت درج رویداد با ساخت پارتیشن دوباره تلاش می‌شود', async () => {
+test('یک شکست نبود پارتیشن (23514) با ساخت پارتیشن دوباره تلاش می‌شود و خطای غیرمرتبط retry نمی‌شود', async () => {
   await query('DROP SEQUENCE IF EXISTS fault_event_seq')
   await query('CREATE SEQUENCE fault_event_seq START 1')
   await query(
     `CREATE OR REPLACE FUNCTION fault_ad_event() RETURNS trigger AS $$
        BEGIN
          IF nextval('fault_event_seq') = 1 THEN
-           RAISE EXCEPTION 'forced event failure';
+           RAISE EXCEPTION 'no partition of relation found' USING ERRCODE = '23514';
          END IF;
          RETURN NEW;
        END;
@@ -145,6 +145,77 @@ test('یک شکست موقت درج رویداد با ساخت پارتیشن د
     await query('DROP FUNCTION IF EXISTS fault_ad_event()')
     await query('DROP SEQUENCE IF EXISTS fault_event_seq')
   }
+
+  // خطای غیرمرتبط به پارتیشن نباید retry شود
+  await query(
+    `CREATE OR REPLACE FUNCTION fault_ad_event_other() RETURNS trigger AS $$
+       BEGIN
+         RAISE EXCEPTION 'unexpected sql failure' USING ERRCODE = 'P0001';
+       END;
+     $$ LANGUAGE plpgsql`,
+  )
+  await query(
+    'CREATE TRIGGER fault_ad_event_other BEFORE INSERT ON ad_impressions FOR EACH ROW EXECUTE FUNCTION fault_ad_event_other()',
+  )
+  try {
+    const failed = await post('impression', '203.0.113.248')
+    assert.equal(failed.statusCode, 500)
+  } finally {
+    await query('DROP TRIGGER IF EXISTS fault_ad_event_other ON ad_impressions')
+    await query('DROP FUNCTION IF EXISTS fault_ad_event_other()')
+  }
+})
+
+test('rollup_ad_stats کلیک‌های روز بدون نمایش را هم در ad_stats_daily ثبت می‌کند', async () => {
+  const clickOnlyDay = '2026-01-15'
+  const { rows: placementRows } = await query(
+    'SELECT id FROM ad_placements WHERE code = $1',
+    [placementCode],
+  )
+  const placementId = placementRows[0].id
+  await query('SELECT ensure_ad_event_partition($1::date)', [clickOnlyDay])
+  await query(
+    `DELETE FROM ad_stats_daily
+      WHERE day = $1::date AND creative_id = $2 AND placement_id = $3`,
+    [clickOnlyDay, creativeId, placementId],
+  )
+  await query(
+    `DELETE FROM ad_impressions
+      WHERE occurred_at >= $1::date AND occurred_at < ($1::date + 1)
+        AND creative_id = $2 AND placement_id = $3`,
+    [clickOnlyDay, creativeId, placementId],
+  )
+  await query(
+    `DELETE FROM ad_clicks
+      WHERE occurred_at >= $1::date AND occurred_at < ($1::date + 1)
+        AND creative_id = $2 AND placement_id = $3`,
+    [clickOnlyDay, creativeId, placementId],
+  )
+  await query(
+    `INSERT INTO ad_clicks (creative_id, campaign_id, placement_id, advertiser_id, path, occurred_at)
+     VALUES ($1, $2, $3, $4, '/news', ($5::date + interval '2 hours'))`,
+    [creativeId, campaignId, placementId, advertiserId, clickOnlyDay],
+  )
+  await query('SELECT rollup_ad_stats($1::date)', [clickOnlyDay])
+  const { rows } = await query(
+    `SELECT impressions, clicks FROM ad_stats_daily
+      WHERE day = $1::date AND creative_id = $2 AND placement_id = $3`,
+    [clickOnlyDay, creativeId, placementId],
+  )
+  assert.equal(rows.length, 1)
+  assert.equal(Number(rows[0].impressions), 0)
+  assert.equal(Number(rows[0].clicks), 1)
+  await query(
+    `DELETE FROM ad_clicks
+      WHERE occurred_at >= $1::date AND occurred_at < ($1::date + 1)
+        AND creative_id = $2 AND placement_id = $3`,
+    [clickOnlyDay, creativeId, placementId],
+  )
+  await query(
+    `DELETE FROM ad_stats_daily
+      WHERE day = $1::date AND creative_id = $2 AND placement_id = $3`,
+    [clickOnlyDay, creativeId, placementId],
+  )
 })
 
 test('بالای سقف روزانه کمپین ثبت نمی‌شود و به‌عنوان ناهنجاری شمرده می‌شود', async () => {

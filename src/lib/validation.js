@@ -73,11 +73,12 @@ export const passwordField = z
 
 export const signupSchema = z.object({
   displayName: z
-    .string({ error: 'نام نمایشی را وارد کنید' })
+    .string()
     .transform(sanitizeDisplayName)
-    .refine((value) => value.length >= 2, 'نام باید حداقل ۲ نویسه باشد')
+    .refine((value) => value === '' || value.length >= 2, 'نام باید حداقل ۲ نویسه باشد')
     .refine((value) => value.length <= 60, 'نام نباید بیشتر از ۶۰ نویسه باشد')
-    .refine((value) => DISPLAY_NAME_PATTERN.test(value), 'نام شامل نویسه‌های غیرمجاز است'),
+    .refine((value) => value === '' || DISPLAY_NAME_PATTERN.test(value), 'نام شامل نویسه‌های غیرمجاز است')
+    .optional(),
   email: emailField,
   password: passwordField,
 })

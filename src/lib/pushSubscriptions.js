@@ -87,14 +87,22 @@ export async function validatePreferences(preferences, dbClient = { query }) {
 
 async function replaceTopicPreferences(client, subscriptionId, preferences) {
   await client.query('DELETE FROM push_topic_preferences WHERE subscription_id = $1', [subscriptionId])
-  for (const pref of preferences) {
-    await client.query(
-      `INSERT INTO push_topic_preferences
-         (subscription_id, channel, category_slug, city_slug, q, is_enabled)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [subscriptionId, pref.channel, pref.categorySlug, pref.citySlug, pref.q, pref.isEnabled],
-    )
-  }
+  if (!preferences.length) return
+  await client.query(
+    `INSERT INTO push_topic_preferences
+       (subscription_id, channel, category_slug, city_slug, q, is_enabled)
+     SELECT $1, channel, category_slug, city_slug, q, is_enabled
+       FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::boolean[])
+         AS t(channel, category_slug, city_slug, q, is_enabled)`,
+    [
+      subscriptionId,
+      preferences.map((p) => p.channel),
+      preferences.map((p) => p.categorySlug),
+      preferences.map((p) => p.citySlug),
+      preferences.map((p) => p.q),
+      preferences.map((p) => p.isEnabled),
+    ],
+  )
 }
 
 async function loadPreferences(client, subscriptionId) {
@@ -132,7 +140,7 @@ export async function upsertPushSubscription({
   return withTransaction(async (client) => {
     const cleanPrefs = await validatePreferences(preferences, client)
     const { rows: existingRows } = await client.query(
-      `SELECT id, manage_secret_hash, web_subscription, user_id
+      `SELECT id, device_token, manage_secret_hash, web_subscription, user_id
          FROM push_subscriptions
         WHERE token_hash = $1
         FOR UPDATE`,
@@ -144,6 +152,10 @@ export async function upsertPushSubscription({
 
     if (existingRows[0]) {
       subscriptionId = existingRows[0].id
+      const existingUserId = existingRows[0].user_id
+      if (existingUserId && userId && String(existingUserId) !== String(userId)) {
+        throw new HttpError(403, 'دسترسی تغییر تنظیمات این دستگاه مجاز نیست', { code: 'forbidden' })
+      }
       const keepSecret = secretsEqual(nextManageSecret, existingRows[0].manage_secret_hash)
       if (nextManageSecret && !keepSecret) {
         throw new HttpError(403, 'دسترسی تغییر تنظیمات این دستگاه مجاز نیست', { code: 'forbidden' })
@@ -155,7 +167,15 @@ export async function upsertPushSubscription({
           platform === 'web' &&
           safeStringEqual(providedKeys?.auth, storedKeys?.auth) &&
           safeStringEqual(providedKeys?.p256dh, storedKeys?.p256dh)
-        if (!sameWebKeys) {
+        // در اپ موبایل (iOS/Android)، بازیابی بدون manageSecret فقط وقتی مجاز است که
+        // اشتراک متعلق به کاربر دیگری نباشد (یا همان کاربر واردشده درخواست دهد).
+        const ownerMatchesOrGuest =
+          !existingUserId || (Boolean(userId) && String(existingUserId) === String(userId))
+        const sameNativeToken =
+          (platform === 'ios' || platform === 'android') &&
+          ownerMatchesOrGuest &&
+          safeStringEqual(canonicalToken, existingRows[0].device_token)
+        if (!sameWebKeys && !sameNativeToken) {
           throw new HttpError(403, 'برای به‌روزرسانی این اشتراک، کلید مدیریت معتبر لازم است', {
             code: 'forbidden',
           })
@@ -168,7 +188,7 @@ export async function upsertPushSubscription({
             SET device_token = $2,
                 web_subscription = $3::jsonb,
                 manage_secret_hash = $4,
-                user_id = coalesce($5, user_id),
+                user_id = coalesce(user_id, $5),
                 locale = $6,
                 is_active = true,
                 fail_count = 0,
@@ -234,7 +254,7 @@ export async function updatePushPreferences({ subscriptionId, manageSecret, pref
   return withTransaction(async (client) => {
     const cleanPrefs = await validatePreferences(preferences, client)
     const { rows } = await client.query(
-      `SELECT id, manage_secret_hash
+      `SELECT id, user_id, manage_secret_hash
          FROM push_subscriptions
         WHERE id = $1 AND is_active = true
         FOR UPDATE`,
@@ -244,13 +264,16 @@ export async function updatePushPreferences({ subscriptionId, manageSecret, pref
     if (!row) {
       throw new HttpError(404, 'اشتراک دستگاه پیدا نشد یا غیرفعال است', { code: 'not_found' })
     }
+    if (row.user_id && userId && String(row.user_id) !== String(userId)) {
+      throw new HttpError(403, 'دسترسی تغییر تنظیمات این دستگاه مجاز نیست', { code: 'forbidden' })
+    }
     if (!secretsEqual(manageSecret, row.manage_secret_hash)) {
       throw new HttpError(403, 'دسترسی تغییر تنظیمات این دستگاه مجاز نیست', { code: 'forbidden' })
     }
 
     await client.query(
       `UPDATE push_subscriptions
-          SET user_id = coalesce($2, user_id),
+          SET user_id = coalesce(user_id, $2),
               last_seen_at = now(),
               updated_at = now()
         WHERE id = $1`,

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { readFile, rm } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import http from 'node:http'
 import path from 'node:path'
 import test, { after, before } from 'node:test'
 import sharp from 'sharp'
 import { config } from '../src/config.js'
 import {
+  cleanupIngestedCoverImage,
   convertToWebp,
   CoverImageError,
   downloadRemoteImage,
@@ -99,6 +100,7 @@ test('private targets are refused before any request', async () => {
 test('bad urls and protocols are refused', async () => {
   await assert.rejects(downloadRemoteImage('not a url', SETTINGS), { code: 'invalid_url' })
   await assert.rejects(downloadRemoteImage('file:///etc/passwd', SETTINGS), { code: 'invalid_url' })
+  await assert.rejects(downloadRemoteImage('https://user:pass@example.test/cover.png', SETTINGS), { code: 'invalid_url' })
   await assert.rejects(downloadRemoteImage(`${base}/to-ftp`, SETTINGS, allowAll), { code: 'invalid_url' })
 })
 
@@ -197,18 +199,23 @@ test('ingestCoverImage stores locally without R2, and uses R2 when configured', 
     assert.match(local.url, /^\/api\/media\/news\/[0-9a-f-]{36}\.webp$/)
     const file = path.join(config.uploads.dir, local.url.split('/').at(-1))
     assert.equal((await sharp(await readFile(file)).metadata()).format, 'webp')
-    await rm(file)
+    await cleanupIngestedCoverImage(local)
 
     Object.assign(config.objectStorage, R2)
-    const puts = []
+    const calls = []
     globalThis.fetch = async (url, init) => {
-      puts.push({ url, init })
+      calls.push({ url, init })
       return new Response(null, { status: 200 })
     }
     const remote = await ingestCoverImage('https://cdn.example.test/a.png')
     assert.equal(remote.storage, 'object')
     assert.match(remote.url, /^https:\/\/media\.example\/news\/\d{4}\/\d{2}\/[0-9a-f-]{36}\.webp$/)
-    assert.match(puts[0].url, /^https:\/\/abc123\.r2\.cloudflarestorage\.com\/hamvatan-media\/news\//)
+    assert.match(calls[0].url, /^https:\/\/abc123\.r2\.cloudflarestorage\.com\/hamvatan-media\/news\//)
+    assert.equal(calls[0].init.method, 'PUT')
+
+    await cleanupIngestedCoverImage(remote)
+    assert.equal(calls[1].init.method, 'DELETE')
+    assert.equal(calls[1].url, calls[0].url)
 
     globalThis.fetch = async () => new Response('nope', { status: 500 })
     await assert.rejects(ingestCoverImage('https://cdn.example.test/a.png'), { code: 'storage_failed' })

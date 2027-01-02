@@ -13,7 +13,9 @@ const outboxTransport = createTransport({ kind: config.notifications.transport, 
 // همه کارهای دوره‌ای (نشست، outbox، انقضا، نگهداشت audit، rollup و پارتیشن‌ها)
 // از جدول scheduled_jobs اجرا می‌شوند: ری‌استارت اجرای ازدست‌رفته را جبران
 // می‌کند و چند نمونه API با lease دیتابیس کار تکراری نمی‌کنند.
-const scheduler = startScheduler({ logger: app.log, transport: outboxTransport })
+const scheduler = config.runScheduler
+  ? startScheduler({ logger: app.log, transport: outboxTransport })
+  : { stop: async () => {} }
 
 const shutdown = createShutdown({ app, scheduler, closePool, log: app.log })
 

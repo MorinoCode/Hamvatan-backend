@@ -262,6 +262,14 @@ test('approve request rejects incomplete, inactive, incompatible and full placem
   })
   assert.equal(replaced.status, 200, JSON.stringify(replaced.body))
   assert.equal(replaced.body.status, 'approved')
+  if (replaced.body.creativeId) creatives.push(replaced.body.creativeId)
+  if (replaced.body.campaignId) {
+    campaigns.push(replaced.body.campaignId)
+    const { rows: adv } = await query('SELECT advertiser_id FROM ad_campaigns WHERE id = $1', [
+      replaced.body.campaignId,
+    ])
+    if (adv[0]?.advertiser_id) advertisers.push(adv[0].advertiser_id)
+  }
 
   const { rows } = await query('SELECT is_active FROM ad_creatives WHERE id = $1', [occupied.body.id])
   assert.equal(rows[0].is_active, false)

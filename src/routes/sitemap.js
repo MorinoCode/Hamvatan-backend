@@ -1,5 +1,6 @@
 import { query } from '../db/pool.js'
 import { HttpError } from '../lib/httpError.js'
+import { ipRateLimitKey } from '../lib/rateLimitKey.js'
 
 // داده‌ی نقشهٔ سایت (`/sitemap.xml` در سرور SSR).
 //
@@ -152,14 +153,20 @@ export async function sitemapRoutes(app) {
   const inFlight = new Map()
 
   // نقشهٔ سایت با تغییر محتوا عوض می‌شود ولی لحظه‌ای نیست؛ ۱۰ دقیقه کش لبه
-  // کافی است و از هجوم خزنده‌ها به دیتابیس جلوگیری می‌کند.
+  // کافی است و از هجوم خزنده‌ها به دیتابیس جلوگیری می‌کند. پاسخ‌های خطا
+  // (مثل ۴۰۴ بخش ناشناخته یا ۵۰۰ دیتابیس) هرگز نباید عمومی کش شوند.
   app.addHook('onSend', async (_request, reply) => {
-    // تنها همین پلاگین برای پاسخ‌های نقشه هدر کش می‌گذارد؛ هدر قبلی‌ای وجود ندارد
-    // که بخواهیم دست‌نخورده رهایش کنیم.
-    reply.header('Cache-Control', 'public, max-age=600, stale-while-revalidate=3600')
+    if (reply.statusCode === 200) {
+      reply.header('Cache-Control', 'public, max-age=600, stale-while-revalidate=3600')
+    } else {
+      reply.header('Cache-Control', 'no-store')
+    }
   })
 
-  app.get('/:kind', async (request) => {
+  app.get(
+    '/:kind',
+    { config: { rateLimit: { max: 60, timeWindow: '1 minute', keyGenerator: ipRateLimitKey } } },
+    async (request) => {
     const kind = String(request.params.kind)
     const section = SECTIONS[kind]
     if (!section) {

@@ -75,7 +75,6 @@ await db.connect()
 
 let originalMax = null
 let placementCode = 'home-hero'
-let advertiserEmail = null
 let adminId = null
 const createdCreativeIds = []
 
@@ -142,7 +141,6 @@ try {
       targetUrl: target,
     },
   })
-  advertiserEmail = email
   expect(submit, 201, 'ثبت عمومی درخواست')
   const requestId = submit.body.id
   check(Boolean(submit.body.statusToken), 'درخواست توکن وضعیت دارد')

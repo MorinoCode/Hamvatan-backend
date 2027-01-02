@@ -72,8 +72,3 @@ export function parseTrustProxy(raw, { isProduction = false } = {}) {
 
   return entries
 }
-
-/** آیا XFF اصلاً خوانده می‌شود؟ برای لاگ/سلامت و تست‌ها. */
-export function trustsForwardedFor(trustProxy) {
-  return Array.isArray(trustProxy) ? trustProxy.length > 0 : trustProxy === true
-}

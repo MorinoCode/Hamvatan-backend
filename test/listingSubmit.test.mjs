@@ -383,28 +383,16 @@ test('server validation rejects bad input with field-level errors', async () => 
   assert.ok(badType.json().fields.employmentType)
 })
 
-// فرم عمومی سایت بدون نشست هم باز است (مثل آگهی کاری)؛ چیزی که مانع انتشار
-// می‌شود نقش کاربر است، نه وضعیت اولیه‌ی ردیف: مهمان همیشه pending_review
-// می‌گیرد و نویسنده‌اش null می‌ماند تا فقط تأیید بازبین آن را منتشر کند.
-test('a guest submission is stored pending_review without an author', async () => {
+// ثبت آگهی فقط برای کاربران واردشده مجاز است؛ درخواست مهمان بدون نشست ۴۰۱ می‌گیرد.
+test('an anonymous submission without a session is rejected with 401', async () => {
   const title = `مهمان بدون نشست ${runId}`
   const response = await post(
     '/api/classifieds',
     buildListingPayload(values({ title }), null),
     { remoteAddress: '203.0.113.67', withCookie: false },
   )
-  assert.equal(response.statusCode, 201, response.body)
-  const receipt = response.json()
-  assert.equal(receipt.kind, 'classified')
-  assert.equal(receipt.status, 'pending_review')
-
-  const { rows } = await query(
-    'SELECT status, published_at, user_id FROM classified_ads WHERE public_token = $1',
-    [receipt.statusToken],
-  )
-  assert.equal(rows[0].status, 'pending_review')
-  assert.equal(rows[0].published_at, null, 'مهمان نمی‌تواند آگهی را منتشر کند')
-  assert.equal(rows[0].user_id, null, 'نویسندهٔ ناشناس null می‌ماند')
+  assert.equal(response.statusCode, 401, response.body)
+  assert.equal(response.json().code, 'unauthorized')
 })
 
 test('the submission endpoint rate limits with a clean 429', async () => {

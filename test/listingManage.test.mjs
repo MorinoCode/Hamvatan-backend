@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test, { after, before } from 'node:test'
 import { buildApp } from '../src/app.js'
+import { config } from '../src/config.js'
 import { closePool, query } from '../src/db/pool.js'
 
 // مدیریت آگهی مهمان با توکن پیگیری: ویرایش (بازگشت به بازبینی)، تمدید
@@ -15,9 +16,22 @@ const classifiedEmail = `manage-cls-${runId}@example.test`
 const created = { job: null, classified: null }
 
 let app
+let authCookie = ''
+let authUserId = null
 
 before(async () => {
   app = await buildApp({ logger: false })
+  const signup = await app.inject({
+    method: 'POST',
+    url: '/api/auth/signup',
+    remoteAddress: '198.51.100.192',
+    headers: { origin: ORIGIN },
+    payload: { displayName: 'آزمون مدیریت', email: `manage-auth-${runId}@example.test`, password: 'ManageUser123!' },
+  })
+  assert.equal(signup.statusCode, 201, signup.body)
+  const sid = signup.cookies.find((c) => c.name === config.session.cookieName)?.value
+  authCookie = `${config.session.cookieName}=${sid}`
+  authUserId = signup.json().user.id
 })
 
 after(async () => {
@@ -26,6 +40,7 @@ after(async () => {
   ])
   await query('DELETE FROM job_ads WHERE contact_email = $1', [jobEmail])
   await query('DELETE FROM classified_ads WHERE contact_email = $1', [classifiedEmail])
+  if (authUserId) await query('DELETE FROM users WHERE id = $1', [authUserId])
   await app?.close()
   await closePool()
 })
@@ -36,6 +51,7 @@ function api(method, url, body) {
     url,
     headers: {
       origin: ORIGIN,
+      ...(authCookie ? { cookie: authCookie } : {}),
       ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
     },
     ...(body !== undefined ? { payload: body } : {}),

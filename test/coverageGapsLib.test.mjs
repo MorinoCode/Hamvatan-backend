@@ -11,9 +11,7 @@ import { downloadRemoteImage } from '../src/lib/ingestImage.js'
 import { normalizePhone } from '../src/lib/listingSubmission.js'
 import {
   assertEmailLinkEnabled,
-  exchangeEmailTokenForManagementToken,
   generateEmailManageToken,
-  generateManagementToken,
   signManageToken,
   verifyManageToken,
 } from '../src/lib/manageToken.js'
@@ -116,20 +114,16 @@ test('manage token: without config.jwt the fallback PEM wrappers are used and fa
   assert.deepEqual(verifyManageToken('x.y.z'), { valid: false, error: 'Invalid token' })
 })
 
-test('email manage token exchanges for a 30-day management token; other types and bad tokens are refused', () => {
+test('email manage token signs and verifies with expected email_manage_link payload', () => {
   withKeys()
   const emailToken = generateEmailManageToken('42', 'job', 'a@b.test')
-  const exchanged = exchangeEmailTokenForManagementToken(emailToken)
-  assert.equal(exchanged.valid, true)
-  const payload = verifyManageToken(exchanged.managementToken).payload
-  assert.equal(payload.sub, '42')
-  assert.equal(payload.kind, 'job')
-  assert.equal(payload.type, 'management')
-  assert.ok(payload.exp - payload.iat >= 29 * 86400)
-
-  const wrongType = exchangeEmailTokenForManagementToken(generateManagementToken('42', 'classified'))
-  assert.deepEqual(wrongType, { valid: false, error: 'Invalid token type' })
-  assert.deepEqual(exchangeEmailTokenForManagementToken('junk'), { valid: false, error: 'Invalid token format' })
+  const verified = verifyManageToken(emailToken)
+  assert.equal(verified.valid, true)
+  assert.equal(verified.payload.sub, '42')
+  assert.equal(verified.payload.kind, 'job')
+  assert.equal(verified.payload.email, 'a@b.test')
+  assert.equal(verified.payload.type, 'email_manage_link')
+  assert.ok(verified.payload.exp - verified.payload.iat >= 3500)
 })
 
 // ---------- listingSubmission.normalizePhone ----------
@@ -271,34 +265,53 @@ test('downloadRemoteImage over https against a plain-http server fails as downlo
 // ---------- listingManagement: edit of an expired listing ----------
 
 test('editing an expired job renews its expiry and returns it to pending_review', async () => {
-  const created = await app.inject({
+  const signup = await app.inject({
     method: 'POST',
-    url: '/api/jobs',
-    headers: { origin: ORIGIN, 'content-type': 'application/json' },
-    payload: {
-      title: `آگهی منقضی ${runId}`,
-      description: 'شرح کامل موقعیت شغلی برای آزمون ویرایش آگهی منقضی',
-      categorySlug: 'it',
-      employmentType: 'full-time',
-      companyName: 'شرکت آزمون انقضا',
-      contactEmail: email,
-    },
+    url: '/api/auth/signup',
+    headers: { origin: ORIGIN },
+    remoteAddress: '203.0.113.191',
+    payload: { displayName: 'آزمون انقضا', email, password: 'ExpiryUser123!' },
   })
-  assert.equal(created.statusCode, 201, created.body)
-  const { id, statusToken } = created.json()
-  await query(`UPDATE job_ads SET expires_at = now() - interval '2 days' WHERE id = $1`, [id])
+  assert.equal(signup.statusCode, 201, signup.body)
+  const sid = signup.cookies.find((c) => c.name === config.session.cookieName)?.value
+  const userId = signup.json().user.id
 
-  const status = await app.inject({ method: 'GET', url: `/api/jobs/status/${statusToken}`, headers: { origin: ORIGIN } })
-  assert.equal(status.statusCode, 200, status.body)
-  const edited = await app.inject({
-    method: 'PATCH',
-    url: `/api/jobs/status/${statusToken}`,
-    headers: { origin: ORIGIN, 'content-type': 'application/json' },
-    payload: { ...status.json().content, title: `ویرایش منقضی ${runId}` },
-  })
-  assert.equal(edited.statusCode, 200, edited.body)
+  try {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/jobs',
+      headers: {
+        origin: ORIGIN,
+        'content-type': 'application/json',
+        cookie: `${config.session.cookieName}=${sid}`,
+      },
+      payload: {
+        title: `آگهی منقضی ${runId}`,
+        description: 'شرح کامل موقعیت شغلی برای آزمون ویرایش آگهی منقضی',
+        categorySlug: 'it',
+        employmentType: 'full-time',
+        companyName: 'شرکت آزمون انقضا',
+        contactEmail: email,
+      },
+    })
+    assert.equal(created.statusCode, 201, created.body)
+    const { id, statusToken } = created.json()
+    await query(`UPDATE job_ads SET expires_at = now() - interval '2 days' WHERE id = $1`, [id])
 
-  const { rows } = await query('SELECT status, expires_at FROM job_ads WHERE id = $1', [id])
-  assert.equal(rows[0].status, 'pending_review')
-  assert.ok(new Date(rows[0].expires_at).getTime() > Date.now() + 25 * 86400 * 1000)
+    const status = await app.inject({ method: 'GET', url: `/api/jobs/status/${statusToken}`, headers: { origin: ORIGIN } })
+    assert.equal(status.statusCode, 200, status.body)
+    const edited = await app.inject({
+      method: 'PATCH',
+      url: `/api/jobs/status/${statusToken}`,
+      headers: { origin: ORIGIN, 'content-type': 'application/json' },
+      payload: { ...status.json().content, title: `ویرایش منقضی ${runId}` },
+    })
+    assert.equal(edited.statusCode, 200, edited.body)
+
+    const { rows } = await query('SELECT status, expires_at FROM job_ads WHERE id = $1', [id])
+    assert.equal(rows[0].status, 'pending_review')
+    assert.ok(new Date(rows[0].expires_at).getTime() > Date.now() + 25 * 86400 * 1000)
+  } finally {
+    await query('DELETE FROM users WHERE id = $1', [userId])
+  }
 })

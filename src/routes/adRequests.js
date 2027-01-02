@@ -4,7 +4,7 @@ import { config } from '../config.js'
 import { query } from '../db/pool.js'
 import { HttpError } from '../lib/httpError.js'
 import { parseBody, SLUG_PATTERN } from '../lib/queryParams.js'
-import { normalizeEmail, sanitizeHttpUrl, sanitizePlainText } from '../lib/sanitize.js'
+import { isSafeHttpUrl, normalizeEmail, sanitizeHttpUrl, sanitizePlainText } from '../lib/sanitize.js'
 import { assertCreativeConsistent } from '../lib/adCreative.js'
 import { placementFormatError } from '../lib/placements.js'
 
@@ -35,7 +35,7 @@ const optionalUrl = z
   .string()
   .transform((value) => sanitizeHttpUrl(value))
   .refine((value) => value.length <= 2048, 'نشانی طولانی‌تر از حد مجاز است')
-  .refine((value) => /^https?:\/\/[^\s]+$/i.test(value), 'نشانی باید با http:// یا https:// شروع شود')
+  .refine((value) => isSafeHttpUrl(value), 'نشانی باید با http:// یا https:// شروع شود')
 
 // تصویر فقط از آپلود خود سایت یا یک نشانی http(s) پذیرفته می‌شود؛ مسیر داخلی
 // پنل ادمین (`/api/media/ads/...`) برای ثبت عمومی معتبر نیست.
@@ -54,7 +54,7 @@ const nullableImageUrl = z
     'نشانی تصویر طولانی‌تر از حد مجاز است',
   )
   .refine(
-    (value) => value === null || /^https?:\/\/[^\s]+$/i.test(value) || PUBLIC_UPLOADED_IMAGE_PATH.test(value),
+    (value) => value === null || isSafeHttpUrl(value) || PUBLIC_UPLOADED_IMAGE_PATH.test(value),
     'نشانی تصویر معتبر نیست؛ فایل را از همین فرم آپلود کنید',
   )
   .default(null)
