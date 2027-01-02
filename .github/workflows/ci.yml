@@ -54,14 +54,14 @@ jobs:
       - name: Checkout matching frontend branch for cross-repo contract tests
         uses: actions/checkout@v4
         with:
-          repository: MorinoCode/Hamvatan-frontend
+          repository: ${{ github.repository_owner }}/Hamvatan-frontend
           ref: ${{ github.event.pull_request.base.ref || github.ref_name }}
           path: frontend
 
       - name: Checkout matching adminpanel branch for cross-repo contract tests
         uses: actions/checkout@v4
         with:
-          repository: MorinoCode/Hamvatan-admin
+          repository: ${{ github.repository_owner }}/Hamvatan-admin
           ref: ${{ github.event.pull_request.base.ref || github.ref_name }}
           path: adminpanel
 
